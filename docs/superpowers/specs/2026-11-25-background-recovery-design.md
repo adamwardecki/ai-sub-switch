@@ -1,6 +1,6 @@
 # Background Conductor recovery design
 
-Status: draft for approval. The user selected a background service with programmatic Conductor recovery on November 25, 2026. Implementation and live experiments have not been authorized by this document.
+Status: implementation planning requested on November 25, 2026 after the user selected a background service with programmatic Conductor recovery. Implementation and live experiments have not been started or authorized by this document.
 
 ## Intent and scope
 
