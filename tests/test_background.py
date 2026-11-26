@@ -242,3 +242,15 @@ def test_first_start_locked_defers_identity_until_unlock(tmp_path):
         env.unlocked = True
         env.cycle(queue)
         assert env.sent == ["one", "two"]
+
+
+def test_batch_reuses_ready_account_whose_reading_predates_source_failure(tmp_path):
+    env = Environment()
+    env.provider.usage = lambda _: {
+        a: Availability(a, state, None, env.now - timedelta(seconds=30), "")
+        for a, state in [("a", "exhausted"), ("b", "ready")]
+    }
+    with Queue(tmp_path / "state") as queue:
+        env.cycle(queue)
+        assert env.switches == ["b"]
+        assert env.sent == ["one", "two"]

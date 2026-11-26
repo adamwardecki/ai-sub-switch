@@ -31,10 +31,13 @@ class Desktop:
     def unlocked(self):
         return self.session_state() == "unlocked"
 
+    def trusted(self):
+        return bool(self.ax.AXIsProcessTrusted())
+
     def require(self):
         if not self.unlocked():
             raise DesktopUnavailable("Waiting for an unlocked desktop")
-        if not self.ax.AXIsProcessTrusted():
+        if not self.trusted():
             raise DesktopUnavailable(
                 "Accessibility permission is required for this runner"
             )

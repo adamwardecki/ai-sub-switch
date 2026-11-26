@@ -74,12 +74,17 @@ def tick(
             continue
         availability = provider.usage(claude)
         now = datetime.now(UTC)
-        source = turn
+        selection_config = config
         if observed and active != turn.account_id:
             current = availability.get(active)
             if current and current.state == "ready":
-                source = replace(turn, account_id=active)
-        selection = select_target(source, config, availability, now)
+                # Prefer the managed login without pretending that this other
+                # account produced the original failure. Its cached reading can
+                # legitimately predate a failure on the source account.
+                selection_config = replace(
+                    config, order=(active, *(a for a in config.order if a != active))
+                )
+        selection = select_target(turn, selection_config, availability, now)
         if selection.kind == "wait" and codex:
             for account in config.accounts:
                 if account.enabled and account.provider == "codex":

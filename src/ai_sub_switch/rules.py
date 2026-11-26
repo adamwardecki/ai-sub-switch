@@ -4,6 +4,9 @@ from datetime import datetime, timedelta
 from .domain import Account, Availability, BlockedTurn, Config, ModelChoice, Selection
 
 FRESHNESS = timedelta(seconds=60)
+# cswap 1.2.0 polls no faster than every three minutes and normally treats
+# readings up to five minutes old as usable for switch decisions.
+CLAUDE_FRESHNESS = timedelta(minutes=5)
 
 
 def _mapped_model(
@@ -36,10 +39,11 @@ def select_target(
 
     def fresh_status(account: Account) -> Availability | None:
         status = availability.get(account.id)
+        freshness = CLAUDE_FRESHNESS if account.provider == "claude" else FRESHNESS
         if (
             status is not None
             and status.account_id == account.id
-            and timedelta(0) <= now - status.observed_at <= FRESHNESS
+            and timedelta(0) <= now - status.observed_at <= freshness
         ):
             return status
         return None

@@ -65,7 +65,7 @@ def test_missing_mapping_and_unavailable_accounts():
 
 
 def test_stale_availability_cannot_trigger_a_switch():
-    stale = Availability("b", "ready", None, NOW - timedelta(minutes=2), "")
+    stale = Availability("b", "ready", None, NOW - timedelta(minutes=6), "")
     config = Config(ACCOUNTS, ORDER, (MAPPING,), Path("conductor.db"))
     result = select_target(TURN, config, {"b": stale}, NOW)
     assert result.kind == "wait"

@@ -4,10 +4,11 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .domain import Account, Availability
+from .rules import CLAUDE_FRESHNESS
 
 
 def resolve_cswap():
@@ -129,14 +130,16 @@ class Cswap:
             ]
             age = row.get("usageAgeSeconds")
             state, reset = "unknown", None
+            observed_at = now
+            valid_age = (
+                type(age) in (float, int)
+                and 0 <= age <= CLAUDE_FRESHNESS.total_seconds()
+            )
+            if valid_age:
+                observed_at = now - timedelta(seconds=age)
             if status == "relogin_required":
                 state = "reauth"
-            elif (
-                status == "ok"
-                and windows
-                and isinstance(age, (float, int))
-                and 0 <= age <= 60
-            ) and all(
+            elif (status == "ok" and windows and valid_age) and all(
                 isinstance(window.get("pct"), (int, float)) for window in windows
             ):
                 full = [window for window in windows if window["pct"] >= 100]
@@ -146,7 +149,7 @@ class Cswap:
             if row.get("disabled") or row.get("kind") == "api_key":
                 state = "unknown"
             result[account.id] = Availability(
-                account.id, state, reset, now, status or ""
+                account.id, state, reset, observed_at, status or ""
             )
         return result
 

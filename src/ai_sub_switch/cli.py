@@ -234,6 +234,11 @@ def watch(args, config, queue, desktop, session):
         )
     last = None
     while True:
+        health = {
+            "live": args.live,
+            "accessibility_trusted": desktop.trusted(),
+            "runner_executable": str(Path(sys.executable).resolve()),
+        }
         try:
             if session is None:
                 summary = tick_all(
@@ -253,8 +258,8 @@ def watch(args, config, queue, desktop, session):
                     json.dumps(
                         {
                             **summary,
+                            **health,
                             "heartbeat": datetime.now(UTC).isoformat(),
-                            "live": args.live,
                             "scope": "all",
                         }
                     ),
@@ -286,7 +291,7 @@ def watch(args, config, queue, desktop, session):
                     {
                         "heartbeat": datetime.now(UTC).isoformat(),
                         "error": report,
-                        "live": args.live,
+                        **health,
                     }
                 ),
             )
@@ -567,6 +572,7 @@ def print_status(queue, as_json):
     if not monitor:
         print("No automatic-monitor heartbeat yet. Check aisub service status.")
     else:
+        print_background_accessibility(monitor)
         print(
             f"Last monitor update: {monitor['heartbeat']}"
             + (
@@ -585,6 +591,18 @@ def print_status(queue, as_json):
     for row in report["recoveries"]:
         if row["state"] not in {"verified", "cancelled"}:
             print(f"{row['session']}: {row['state']} {row['detail']}")
+
+
+def print_background_accessibility(monitor):
+    if not monitor or not monitor.get("live"):
+        return
+    trusted = monitor.get("accessibility_trusted")
+    label = "allowed" if trusted else "denied" if trusted is False else "unknown"
+    print(
+        f"Background runner Accessibility: {label} (last check: {monitor['heartbeat']})"
+    )
+    if trusted is False and monitor.get("runner_executable"):
+        print(f"Grant Accessibility to: {monitor['runner_executable']}")
 
 
 def main(argv=None):
@@ -631,8 +649,12 @@ def main(argv=None):
             desktop = Desktop()
             print(
                 f"Conductor {detect_version()}; desktop unlocked: {desktop.unlocked()}; "
-                f"Accessibility trusted: {bool(desktop.ax.AXIsProcessTrusted())}; cswap found: {bool(args.cswap)}"
+                f"this process Accessibility trusted: {desktop.trusted()}; cswap found: {bool(args.cswap)}"
             )
+            with Queue(args.state) as queue:
+                print_background_accessibility(
+                    json.loads(queue.get("monitor") or "null")
+                )
             return 0
         if args.command == "test-handoff":
             config = load_config(args.config)

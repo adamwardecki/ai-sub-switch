@@ -54,7 +54,10 @@ records their organization identities alongside the email.
 Grant macOS Accessibility access to the installed runner as needed. `aisub doctor`
 shows whether its process has permission and which Conductor version is installed.
 A Terminal-launched process and a launchd process may need separate permission
-verification. The service reports missing permission as a waiting condition.
+verification. Both `aisub status` and `aisub doctor` show the background runner's
+permission from its latest heartbeat, separately from the invoking process. When
+denied, they print the Python executable to add in System Settings → Privacy &
+Security → Accessibility. The service reports missing permission as a waiting condition.
 
 ## Everyday use
 
@@ -80,6 +83,11 @@ Claude work is active. The login is shared with Claude tools outside Conductor,
 whose activity this runner does not fully detect. Unexpected login changes mark
 queued work for inspection. Avoid running another automatic account switcher alongside
 this service.
+
+Claude capacity readings may be up to five minutes old, matching the bundled
+backend's normal cache policy. Older or unavailable readings cannot authorize a
+switch. A cached reading from before a chat's quota failure cannot establish that
+the failed account has recovered.
 
 Recovery checks that the source turn and model are still current before retrying.
 An uncertain submission is retained for inspection and never automatically resent.
