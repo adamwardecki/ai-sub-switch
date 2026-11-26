@@ -20,10 +20,10 @@ Install a release wheel with [uv](https://docs.astral.sh/uv/getting-started/inst
 
 ```sh
 uv tool install /path/to/ai_sub_switch-0.1.0-py3-none-any.whl
-aisub setup
+aisub setup --no-start
 ```
 
-The package includes the account backend and macOS bindings. No separate
+The Python package includes the account backend. UI control is provided by a separately signed native helper. No separate
 `claude-swap` installation is needed. Python/uv installation is still a prerequisite.
 To build a wheel from this checkout, use `uv build --no-sources` and install the
 wheel from `dist/` into a stable tool environment before enabling the service.
@@ -51,13 +51,43 @@ configuration. `aisub accounts list` shows enrolled subscriptions.
 Accounts with the same email in different organizations remain separate; setup
 records their organization identities alongside the email.
 
-Grant macOS Accessibility access to the installed runner as needed. `aisub doctor`
-shows whether its process has permission and which Conductor version is installed.
-A Terminal-launched process and a launchd process may need separate permission
-verification. Both `aisub status` and `aisub doctor` show the background runner's
-permission from its latest heartbeat, separately from the invoking process. When
-denied, they print the Python executable to add in System Settings → Privacy &
-Security → Accessibility. The service reports missing permission as a waiting condition.
+### Signed native helper
+
+Python needs **no Accessibility permission**. Remove any shared Python interpreter
+entry you previously added to System Settings → Privacy & Security → Accessibility.
+Authorize only **AI Subscription Switcher Helper**.
+
+For a local build, install Xcode command-line tools and select your signing
+certificate with `security find-identity -v -p codesigning`, then:
+
+```sh
+python3 scripts/build-helper.py --identity YOUR_CERTIFICATE_FINGERPRINT
+aisub helper install "dist/AI Subscription Switcher Helper.app"
+aisub helper authorize
+aisub setup
+```
+
+The helper installs into `~/Applications` and runs as a separate per-user LaunchAgent.
+Enable it in macOS Accessibility settings when prompted. Check the actual process:
+
+```sh
+aisub helper status
+aisub doctor
+```
+
+`aisub helper stop/start` controls the helper; `helper uninstall` removes its
+LaunchAgent but retains the signed app and retry-intent ledger. Service start also
+starts an installed helper. Local Apple Development signing is supported; a public
+release should use Developer ID signing and notarization. This local build is not
+notarized. Build the app for each supported architecture separately.
+
+The helper accepts only status, permission requests, and same-chat quota Retry.
+It checks the source turn against Conductor's database, validates Conductor's
+signature and foreground state, and derives the Retry target itself. Its private
+socket allows same-user callers; it is not an authentication boundary between
+programs running under your account. No arbitrary scripts, text, selectors,
+coordinates or target apps are accepted. Hardened runtime is enabled without
+exception entitlements. The helper cannot grant itself macOS permission.
 
 ## Everyday use
 
@@ -117,57 +147,20 @@ chat, use `aisub run --session CHAT_UUID`. Add `--include-current` on the first
 observation with a fresh state file to include failures from the last eight hours.
 An established baseline is retained on subsequent runs.
 
-The default all-chat runner uses Claude subscriptions. `run --cross-provider --live`
-explicitly enables configured provider/model handoffs, including the existing Codex
-fallback. The scoped `run --session` command retains its configured fallback behavior.
-`launch-agent --session CHAT_UUID` still prints a diagnostic plist.
+The native helper supports same-chat Claude Retry only. Configured model/provider
+handoffs are rejected before switching accounts; the old Python UI automation is
+not used as a fallback. `launch-agent --session CHAT_UUID` remains a diagnostic
+plist generator.
 
-## Live verification
+## Verification
 
-Conductor 0.100.0 passed a disposable Claude-to-Codex handoff and a
-lock-to-unlock Claude-to-Claude test. In the latter, the Terminal runner
-queued the quota-blocked turn, waited for unlock, switched from Claude A to
-Claude B, and retried once in the original chat. Claude completed on the
-new account. Native handoffs require Accessibility permission and Conductor
-in the foreground.
-
-Add `--live` to the scoped `run --session CHAT_UUID` command to enable
-recovery for that chat. Without it, the runner reports its choice.
-
-To verify the automated click against a disposable, currently quota-blocked
-Claude chat, activate a Claude account with capacity, then run:
-
-```sh
-uv run --locked --extra macos aisub --config examples/config.toml \
-  test-handoff --same-thread --session CHAT_UUID
-```
-
-This probe uses the current Claude login and reports whether Conductor recorded
-a replay in the original chat.
-
-For the full lock/unlock test, start with a currently quota-blocked disposable
-Claude chat on the exhausted account. Wait for other Claude work to settle:
-
-```sh
-uv run --locked --extra macos aisub --config examples/config.toml \
-  --state .context/unlock-test.sqlite --cswap /absolute/path/to/cswap \
-  run --session CHAT_UUID --include-current --live --unlock-test
-```
-
-Once the runner reports that the turn is queued, bring Conductor forward,
-lock macOS for at least five seconds, then unlock. It waits for a confirmed lock
-and unlock, switches to another Claude account, and retries at most once.
-Use a fresh state path for a new disposable test. This mode has a three-minute
-time limit and only accepts the designated disposable chat.
-
-The runner currently recognizes Claude quota events. It can check Codex
-subscription capacity for a fallback, but does not classify Codex quota
-failures as recovery triggers. An unsupported model label or changed UI
-control stops recovery for inspection.
-
-The new all-chat service has automated lifecycle and recovery tests and a read-only
-installed-wheel discovery check. Live account switching from launchd has not yet
-been reverified; the live results above apply to the existing Terminal runner.
+The previous Python UI adapter passed a live same-chat recovery on Conductor
+0.100.0. That evidence does not establish that the new native helper's click path
+works. The helper has automated protocol/source/intent tests and has been built,
+certificate-signed, installed and queried through its own launchd process. Live
+native Retry remains unverified until permission is granted and an eligible chat
+is available. `verified` queue rows indicate Conductor recorded a retry, not task
+completion.
 
 ## Development
 
@@ -176,6 +169,7 @@ uv run --locked pytest -q
 uv run --locked ruff check src tests
 uv run --locked ruff format --check src tests
 uv build
+swift test --package-path native/helper
 ```
 
 ## License

@@ -1,0 +1,110 @@
+import AppKit
+import ApplicationServices
+import Darwin
+import HelperCore
+
+umask(0o077)
+let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ai-sub-switch")
+let socketPath = directory.appendingPathComponent("helper.sock").path
+
+func privateDirectory() throws {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    var info = stat()
+    guard lstat(directory.path, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFDIR,
+          info.st_mode & 0o077 == 0 else { throw HelperError.refused("Helper directory must be private and owned by this user") }
+}
+
+func response(_ request: Request, ledger: IntentLedger) throws -> [String: Any] {
+    if request.command == "request-access" {
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    }
+    if request.command == "status" || request.command == "request-access" {
+        let app = NSWorkspace.shared.frontmostApplication
+        let verified = app.map { (try? verifyConductor($0)) != nil } ?? false
+        return ["version":1, "ok":true, "accessibility_trusted":AXIsProcessTrusted(),
+                "session_state":sessionState(), "front_conductor":verified,
+                "pid":getpid(), "app_path":Bundle.main.bundlePath]
+    }
+    if request.command == "prepare-retry" { try prepareRetry(request) }
+    else { try submitRetry(request, ledger: ledger) }
+    return ["version":1, "ok":true]
+}
+
+func serve(_ connection: Int32, ledger: IntentLedger) {
+    defer { close(connection) }
+    var uid: uid_t = 0
+    var gid: gid_t = 0
+    guard getpeereid(connection, &uid, &gid) == 0, uid == getuid() else { return }
+    var timeout = timeval(tv_sec: 2, tv_usec: 0)
+    setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout)))
+    setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout)))
+    var noSignal: Int32 = 1
+    setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout.size(ofValue: noSignal)))
+    var bytes = Data()
+    var result: [String: Any]
+    do {
+        let deadline = Date().addingTimeInterval(3)
+        while !bytes.contains(10) {
+            var block = [UInt8](repeating: 0, count: 1024)
+            let count = read(connection, &block, block.count)
+            guard count > 0, bytes.count + count <= 16385, Date() < deadline else { throw HelperError.refused("Invalid or incomplete helper request") }
+            bytes.append(contentsOf: block.prefix(count))
+        }
+        guard bytes.last == 10, bytes.dropLast().contains(10) == false else { throw HelperError.refused("One request per connection is required") }
+        let request = try Request(data: Data(bytes.dropLast()))
+        result = try response(request, ledger: ledger)
+    } catch { result = ["version":1,"ok":false,"error":String(describing:error)] }
+    guard var output = try? JSONSerialization.data(withJSONObject: result) else { return }
+    output.append(10)
+    output.withUnsafeBytes { buffer in
+        var offset = 0
+        while offset < buffer.count {
+            let written = write(connection, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
+            if written <= 0 { break }
+            offset += written
+        }
+    }
+}
+
+func listen() throws {
+    try privateDirectory()
+    // Separate singleton lock prevents a second helper unlinking a live socket.
+    let lock = open(directory.appendingPathComponent("helper.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+    guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw HelperError.refused("A helper is already running") }
+    defer { close(lock) }
+    let ledger = try IntentLedger(path: directory.appendingPathComponent("helper-intents.sqlite").path)
+    let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard listener >= 0 else { throw HelperError.refused("Cannot create helper socket") }
+    defer { close(listener); unlink(socketPath) }
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let pathBytes = Array(socketPath.utf8) + [0]
+    guard pathBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { throw HelperError.refused("Helper socket path is too long") }
+    withUnsafeMutableBytes(of: &address.sun_path) { buffer in buffer.copyBytes(from: pathBytes) }
+    address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+    var existing = stat()
+    if lstat(socketPath, &existing) == 0 {
+        guard existing.st_uid == getuid(), existing.st_mode & S_IFMT == S_IFSOCK else { throw HelperError.refused("Unexpected file at helper socket path") }
+        unlink(socketPath)
+    }
+    let bound = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+    }
+    guard bound == 0, chmod(socketPath, 0o600) == 0, Darwin.listen(listener, 4) == 0 else { throw HelperError.refused("Cannot bind private helper socket") }
+    while true {
+        let connection = accept(listener, nil, nil)
+        if connection >= 0 { autoreleasepool { serve(connection, ledger: ledger) } }
+        else if errno != EINTR { throw HelperError.refused("Helper listener failed") }
+    }
+}
+
+let application = NSApplication.shared
+application.setActivationPolicy(.accessory)
+DispatchQueue.global(qos: .utility).async {
+    do { try listen() }
+    catch {
+        fputs("Recovery helper: \(error)\n", stderr)
+        exit(1)
+    }
+}
+application.run()

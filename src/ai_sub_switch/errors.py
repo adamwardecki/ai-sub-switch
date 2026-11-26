@@ -1,0 +1,2 @@
+class DesktopUnavailable(RuntimeError):
+    pass

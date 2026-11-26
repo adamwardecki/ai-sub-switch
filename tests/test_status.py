@@ -21,7 +21,7 @@ def test_status_reports_background_accessibility_failure(tmp_path, capsys):
             ),
         )
         cli.print_status(queue, False)
-    assert "Background runner Accessibility: denied" in capsys.readouterr().out
+    assert "Native helper Accessibility: denied" in capsys.readouterr().out
 
 
 def test_doctor_distinguishes_terminal_from_background_permission(
@@ -51,4 +51,4 @@ def test_doctor_distinguishes_terminal_from_background_permission(
     monkeypatch.setattr(cli, "detect_version", lambda: "0.100.0")
     assert cli.main(["--state", str(path), "doctor"]) == 0
     output = capsys.readouterr().out
-    assert "Background runner Accessibility: denied" in output
+    assert "Native helper Accessibility: denied" in output

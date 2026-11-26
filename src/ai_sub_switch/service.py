@@ -11,12 +11,13 @@ LABEL = "com.ai-sub-switch.agent"
 
 
 class ServiceManager:
-    def __init__(self, command, path=None, runner=subprocess.run):
+    def __init__(self, command, path=None, runner=subprocess.run, label=LABEL):
         self.command = command
-        self.path = path or Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
+        self.label = label
+        self.path = path or Path.home() / "Library/LaunchAgents" / f"{label}.plist"
         self.runner = runner
         self.domain = f"gui/{os.getuid()}"
-        self.target = f"{self.domain}/{LABEL}"
+        self.target = f"{self.domain}/{label}"
 
     def _run(self, *arguments):
         return self.runner(
@@ -51,7 +52,7 @@ class ServiceManager:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         data = plistlib.dumps(
             {
-                "Label": LABEL,
+                "Label": self.label,
                 "ProgramArguments": self.command,
                 "RunAtLoad": True,
                 "KeepAlive": True,

@@ -36,6 +36,14 @@ def parser():
     root.add_argument("--log-file", type=Path)
     actions = root.add_subparsers(dest="command", required=True)
     actions.add_parser("init", help="Create the example configuration")
+    helper = actions.add_parser(
+        "helper", help="Install and authorize the signed native UI helper"
+    )
+    helper_actions = helper.add_subparsers(dest="action", required=True)
+    install = helper_actions.add_parser("install")
+    install.add_argument("app", type=Path)
+    for action in ("start", "stop", "status", "authorize", "uninstall"):
+        helper_actions.add_parser(action)
     managed = actions.add_parser("service", help="Manage background recovery at login")
     managed.add_argument(
         "action", choices=("start", "stop", "restart", "status", "uninstall")
@@ -237,7 +245,10 @@ def watch(args, config, queue, desktop, session):
         health = {
             "live": args.live,
             "accessibility_trusted": desktop.trusted(),
-            "runner_executable": str(Path(sys.executable).resolve()),
+            "helper_app": str(
+                HOME / "Applications/AI Subscription Switcher Helper.app"
+            ),
+            "helper_error": getattr(desktop, "error", None),
         }
         try:
             if session is None:
@@ -530,7 +541,7 @@ def setup_accounts(args):
         "Recovery observes all eligible local Claude chats. It waits for an unlocked Mac and foreground Conductor."
     )
     print(
-        f"Grant Accessibility access to the installed runner if requested. Python: {sys.executable}"
+        "Grant Accessibility to AI Subscription Switcher Helper with aisub helper authorize. Python needs no Accessibility permission."
     )
     if args.no_start:
         return 0
@@ -544,6 +555,9 @@ def setup_accounts(args):
             raise RuntimeError(
                 "Enable at least one Claude account before starting recovery"
             )
+        from .native_helper import start_helper
+
+        start_helper()
         service_manager(args).restart()
         print(
             "Background recovery enabled. Check aisub status and aisub doctor for waiting conditions."
@@ -598,17 +612,52 @@ def print_background_accessibility(monitor):
         return
     trusted = monitor.get("accessibility_trusted")
     label = "allowed" if trusted else "denied" if trusted is False else "unknown"
-    print(
-        f"Background runner Accessibility: {label} (last check: {monitor['heartbeat']})"
-    )
-    if trusted is False and monitor.get("runner_executable"):
-        print(f"Grant Accessibility to: {monitor['runner_executable']}")
+    if monitor.get("helper_error"):
+        print(f"Native helper: {monitor['helper_error']}")
+    print(f"Native helper Accessibility: {label} (last check: {monitor['heartbeat']})")
+    if trusted is False:
+        print(
+            "Run aisub helper authorize and enable AI Subscription Switcher Helper in Accessibility settings."
+        )
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
         configure_logging(args.log_file)
+        if args.command == "helper":
+            from .native_helper import APP as HELPER_APP
+            from .native_helper import (
+                HelperClient,
+                helper_manager,
+                install_helper,
+                start_helper,
+            )
+
+            if args.action == "install":
+                install_helper(args.app)
+                print(
+                    f"Installed signed helper: {HELPER_APP}. Run aisub helper authorize."
+                )
+            elif args.action == "start":
+                start_helper()
+            elif args.action in {"stop", "uninstall"}:
+                getattr(helper_manager(), args.action)()
+                print("Helper stopped; app and durable retry intents retained")
+            else:
+                if args.action == "authorize":
+                    start_helper()
+                print(
+                    json.dumps(
+                        HelperClient().request(
+                            command="request-access"
+                            if args.action == "authorize"
+                            else "status"
+                        ),
+                        indent=2,
+                    )
+                )
+            return 0
         if args.command in {"setup", "accounts"}:
             return setup_accounts(args)
         if args.command == "service":
@@ -622,6 +671,9 @@ def main(argv=None):
                         raise RuntimeError(
                             "Run aisub setup to configure the account backend"
                         )
+                    from .native_helper import start_helper
+
+                    start_helper()
                 getattr(manager, args.action)()
                 print(f"Service {args.action} completed")
             return 0
@@ -649,8 +701,10 @@ def main(argv=None):
             desktop = Desktop()
             print(
                 f"Conductor {detect_version()}; desktop unlocked: {desktop.unlocked()}; "
-                f"this process Accessibility trusted: {desktop.trusted()}; cswap found: {bool(args.cswap)}"
+                f"native helper Accessibility trusted: {desktop.trusted()}; cswap found: {bool(args.cswap)}"
             )
+            if getattr(desktop, "error", None):
+                print(desktop.error)
             with Queue(args.state) as queue:
                 print_background_accessibility(
                     json.loads(queue.get("monitor") or "null")

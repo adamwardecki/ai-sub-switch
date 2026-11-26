@@ -23,6 +23,7 @@ jobs:
       - run: uv run --locked --extra macos ruff check src tests
       - run: uv run --locked ruff format --check src tests
       - run: uv run --locked pytest -q
+      - run: swift test --package-path native/helper
       - run: uv build --no-sources
       - run: uvx --from twine twine check --strict dist/*
       - name: Verify the installed wheel

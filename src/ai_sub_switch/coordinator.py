@@ -97,6 +97,8 @@ def tick(
         same_thread = (
             selection.model == turn.source and turn.source.provider == "claude"
         )
+        if not same_thread and not getattr(handoff, "supports_model_change", True):
+            return "The native helper supports same-chat Retry only; model/provider handoffs are disabled"
         if not live:
             action = (
                 "retry in the same chat" if same_thread else "continue in a new chat"
