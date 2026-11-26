@@ -1,8 +1,20 @@
+import hashlib
 import json
+import os
+import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
-from .domain import Availability
+from .domain import Account, Availability
+
+
+def resolve_cswap():
+    bundled = Path(sys.executable).absolute().with_name("cswap")
+    if bundled.is_file() and os.access(bundled, os.X_OK):
+        return str(bundled)
+    return shutil.which("cswap")
 
 
 def _timestamp(value):
@@ -37,14 +49,65 @@ class Cswap:
 
     @staticmethod
     def matches(row, account):
+        if (
+            account.organization_id is not None
+            and (row.get("organizationUuid") or "") != account.organization_id
+        ):
+            return False
         return account.backend_ref in (
             row.get("alias"),
             row.get("email"),
             str(row.get("number")),
         )
 
+    def enrolled(self):
+        accounts = []
+        for row in self._command("list").get("accounts", []):
+            email = row.get("email")
+            if (
+                not isinstance(email, str)
+                or not email.strip()
+                or row.get("kind") == "api_key"
+                or row.get("usageStatus") == "api_key"
+            ):
+                continue
+            organization = row.get("organizationUuid") or ""
+            if not isinstance(organization, str):
+                raise RuntimeError(  # noqa: TRY004 - invalid external response
+                    "Invalid organization identity in enrolled account"
+                )
+            identity = hashlib.sha256(f"{email}\0{organization}".encode()).hexdigest()[
+                :12
+            ]
+            accounts.append(
+                Account(
+                    f"claude-{identity}",
+                    row.get("alias") or email,
+                    "claude",
+                    email,
+                    not bool(row.get("disabled")),
+                    organization,
+                )
+            )
+        if len({a.id for a in accounts}) != len(accounts):
+            raise RuntimeError(
+                "Duplicate enrolled account identity; inspect aisub accounts list"
+            )
+        return tuple(accounts)
+
+    def enroll(self, label):
+        # add is interactive and does not support --json in cswap 1.2.0.
+        result = subprocess.run([self.executable, "add", "--alias", label], check=False)
+        if result.returncode:
+            raise RuntimeError(
+                "Account enrollment failed; sign in through Claude Code and try again"
+            )
+        return self.enrolled()
+
     def active(self, accounts):
         row = self._command("status").get("active") or {}
+        if row.get("managed") is False:
+            return None
         matches = [account.id for account in accounts if self.matches(row, account)]
         return matches[0] if len(matches) == 1 else None
 
@@ -88,7 +151,17 @@ class Cswap:
         return result
 
     def activate(self, account, accounts):
-        self._command("switch", account.backend_ref)
+        reference = account.backend_ref
+        if account.organization_id is not None:
+            matches = [
+                row
+                for row in self._command("list").get("accounts", [])
+                if self.matches(row, account)
+            ]
+            if len(matches) != 1 or type(matches[0].get("number")) is not int:
+                raise RuntimeError("Claude account identity is missing or ambiguous")
+            reference = str(matches[0]["number"])
+        self._command("switch", reference)
         if self.active(accounts) != account.id:
             raise RuntimeError("Claude account identity could not be verified")
 

@@ -1,5 +1,30 @@
 # Background Conductor Recovery Implementation Plan
 
+## Accepted continuation on November 26
+
+The user requested continuing with the existing limitations. This supersedes the official-API gate for this implementation. Reuse the tested Accessibility retry/handoff adapter, retaining foreground Conductor and an unlocked desktop as prerequisites for mutations.
+
+Implement directly in the existing worktree in four reviewable increments.
+
+1. Add automatic discovery to `run` when no session is supplied. Establish one durable observation baseline, collect all blocked turns before switching the shared login, reconcile every queued session after restart, isolate session failures, recheck pause before mutation, and bound repeated retries. Preserve the existing queue and scoped diagnostic commands. Verify with multi-chat, cancellation, lock/focus, external-login-change and uncertain-submission tests.
+2. Add `service start/stop/restart/status/uninstall` around a per-user LaunchAgent, using absolute installed paths and the existing global live lock. Record heartbeat and actionable waiting reasons. Verify plist generation, launchctl errors and retained state with an injected process boundary.
+3. Package claude-swap with ai-sub-switch and provide `setup` and `accounts add/list` to import real enrolled identities. Setup preserves existing configuration, explains login/Accessibility requirements, and can install/start the service. Verify private config creation, reruns, backend discovery and wheel installation.
+4. Update the README to describe the actual automatic workflow and foreground/unlock limitations. Run tests, lint, format, build and isolated-wheel checks, followed by independent review. Live shared-login changes and service activation on this machine remain explicit user operations.
+
+The original API-based design below is retained as a future direction. Its requirement to stop Tasks 2–9 no longer blocks these four increments.
+
+**Continuation result (November 26):** All four increments are implemented. The
+suite has 54 passing tests, including restart/uncertain-send protection, shared-login
+batching, locked startup, stale attention cleanup, account organization identity,
+and conflicting-runner exclusion. Ruff, source/wheel builds and distribution
+metadata checks pass. A clean wheel installation imports two enrolled accounts
+and discovers 63 eligible chats in a read-only scan. No LaunchAgent was installed
+or enabled, and no live account switch or chat submission was performed for this
+continuation. Live recovery from launchd remains unverified; the earlier Terminal
+runner verification is retained in the README. A fresh-context review supplied
+three important findings, all reproduced and fixed, before its session ended at
+the usage limit; a complete independent review remains outstanding.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Install and enable one local service that discovers Conductor chats and recovers confirmed Claude subscription failures on available accounts without manual enrollment or foreground interaction.
@@ -60,7 +85,7 @@ After Task 1 passes: Task 2 → Task 3 → Task 4 → Task 5 → Task 6 → Task
 
 ## Task 1: Establish the standalone recovery contract
 
-**Execution result (2026-11-26):** The supported standalone retry interface could not be established. See the [capability report](../../feasibility/conductor-background-recovery.md). The live experiment and Tasks 2–9 are waiting on that interface.
+**Execution result (2026-11-26):** The supported standalone retry interface could not be established. See the [capability report](../../feasibility/conductor-background-recovery.md). Execution stopped under this plan's architecture gate. The existing Accessibility-based account switch and retry path remains implemented and has recorded live verification. Automatic discovery, service management and onboarding are feasible extensions of that path. The official-API and server-side concurrency requirements were design choices introduced in this plan, and their absence does not demonstrate that the original usability goal is impossible. Proceeding with the existing UI backend would retain its foreground/unlock limitation and change this plan's selected recovery architecture.
 
 **Files:** Create `docs/feasibility/conductor-background-recovery.md`; disposable artifacts only under `.context/background-feasibility/`.
 

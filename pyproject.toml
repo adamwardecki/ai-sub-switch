@@ -13,6 +13,13 @@ classifiers = [
   "Topic :: Software Development",
 ]
 requires-python = ">=3.12"
+dependencies = [
+  "claude-swap==1.2.0",
+  "tomlkit==0.13.3",
+  "pyobjc-framework-Cocoa==13.0; sys_platform == 'darwin'",
+  "pyobjc-framework-Quartz==13.0; sys_platform == 'darwin'",
+  "pyobjc-framework-ApplicationServices==13.0; sys_platform == 'darwin'",
+]
 
 [project.optional-dependencies]
 macos = [

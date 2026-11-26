@@ -11,6 +11,7 @@ class Account:
     provider: str
     backend_ref: str
     enabled: bool
+    organization_id: str | None = None
 
 
 @dataclass(frozen=True)

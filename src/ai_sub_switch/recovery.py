@@ -3,7 +3,7 @@ import os
 import sqlite3
 from contextlib import closing
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from .domain import BlockedTurn, ModelChoice
 
@@ -54,6 +54,9 @@ class Queue:
               state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
               PRIMARY KEY (session, turn)
             );
+            CREATE TABLE IF NOT EXISTS attempts (
+              session TEXT NOT NULL, turn TEXT NOT NULL, created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
 
@@ -81,9 +84,22 @@ class Queue:
             if payload[key]:
                 payload[key] = payload[key].isoformat()
         with self.db:
-            self.db.execute(
+            row = self.db.execute(
                 "INSERT OR IGNORE INTO recovery(session,turn,payload,state) VALUES(?,?,?,'pending')",
                 (turn.session_id, turn.turn_id, json.dumps(payload)),
+            )
+            return row.rowcount == 1
+
+    def identify(self, turn, account):
+        """Resolve a staged observation after the first successful login read."""
+        if turn.account_id is not None:
+            return
+        with self.db:
+            self.db.execute(
+                "UPDATE recovery SET payload=json_set(payload,'$.account_id',?) "
+                "WHERE session=? AND turn=? AND state='pending' "
+                "AND json_extract(payload,'$.account_id') IS NULL",
+                (account, turn.session_id, turn.turn_id),
             )
 
     def pending(self):
@@ -101,6 +117,21 @@ class Queue:
                 "SELECT session,turn,state,detail FROM recovery ORDER BY rowid"
             )
         ]
+
+    def can_attempt(self, session):
+        since = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+        count = self.db.execute(
+            "SELECT COUNT(*) FROM attempts WHERE session=? AND created_at>?",
+            (session, since),
+        ).fetchone()[0]
+        return count < 3
+
+    def record_attempt(self, turn):
+        with self.db:
+            self.db.execute(
+                "INSERT INTO attempts VALUES (?,?,?)",
+                (turn.session_id, turn.turn_id, datetime.now(UTC).isoformat()),
+            )
 
     def transition(self, turn, old, new, detail=""):
         with self.db:

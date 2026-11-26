@@ -1,6 +1,14 @@
 # Standalone Conductor recovery feasibility
 
-**Result (2026-11-26): blocked.** The installed Conductor 0.100.0 exposes local chat controls to agents, but the supported surfaces reviewed do not provide an independent service with a conditional retry of an existing local turn. The [implementation plan](../superpowers/plans/2026-11-25-background-recovery.md) stops after this report until that capability is available.
+**Result (2026-11-26): the proposed official-API recovery backend is unproven.** The installed Conductor 0.100.0 exposes local chat controls to agents, but the supported surfaces reviewed do not provide an independent service with a conditional retry of an existing local turn. This finding concerns the stricter integration requirements introduced in the [implementation plan](../superpowers/plans/2026-11-25-background-recovery.md).
+
+## Scope correction
+
+The existing subscription switcher already has a recorded successful Claude A → Claude B switch and same-chat retry through macOS Accessibility. That path requires an unlocked desktop and foreground Conductor. The code still implements that behavior. The investigation above established a gap in the proposed replacement interface, rather than a regression in account switching or recovery.
+
+Automatic chat discovery, persistent service management and unified onboarding can be built around the existing recovery mechanism. Removing its foreground requirement requires further integration work. The plan introduced an official standalone API, server-side conditional retries and a prohibition on UI recovery as acceptance requirements. Those requirements exceed the original request to remove manual enrollment and run automatically. The user selected programmatic recovery, but the absence of an official API alone does not prove that all programmatic approaches are impossible.
+
+The plan's decision to stop all dependent tasks should therefore be understood as a boundary of that proposed architecture. It does not establish that the broader usability improvements are technically blocked. A service using the existing UI path would still have the foreground/unlock limitation until that part is addressed.
 
 ## Evidence
 
@@ -25,7 +33,7 @@
 | Verify selected Claude account and safe coordination with other local work | **Unverified.** [Earlier alpha testing](../../README.md#live-verification) established account pickup for a scoped UI retry. It did not establish account binding or safe activation with concurrent work for a programmatic retry. |
 | Recover unfocused with no Accessibility, including reconnect and locked Keychain handling | **Unverified.** The standalone transport prerequisite failed, so the disposable experiment could not run. No chats, account credentials or macOS service settings were changed. |
 
-## What would unblock implementation
+## What would establish the proposed official API backend
 
 Conductor needs to expose a documented local interface that a per-user service can authenticate to independently of a chat. The service needs to read the current turn and conditionally retry that turn while preserving its full input, attachments, session, model and effort. A stable request ID and a receipt linking the request to the replay turn would let the service reconcile a lost response. The interface also needs to establish which Claude account the replay uses, either by binding it directly or by supporting safe coordination of shared credential activation and process restart.
 

@@ -46,18 +46,29 @@ def _provider(row: dict, key: str) -> str:
 
 def _account(value: object) -> Account:
     row = _table(
-        value, {"id", "label", "provider", "backend_ref", "enabled"}, "account"
+        value,
+        {"id", "label", "provider", "backend_ref", "enabled", "organization_id"},
+        "account",
     )
     enabled = row.get("enabled", True)
     if not isinstance(enabled, bool):
         raise ConfigError("account.enabled must be a boolean")
     account_id = _string(row.get("id"), "account.id")
+    organization_id = row.get("organization_id")
+    if "organization_id" in row and (
+        not isinstance(organization_id, str)
+        or organization_id.strip() != organization_id
+    ):
+        raise ConfigError(
+            "account.organization_id must be a string without surrounding whitespace"
+        )
     return Account(
         account_id,
         _string(row.get("label", account_id), "account.label"),
         _provider(row, "provider"),
         _string(row.get("backend_ref"), "account.backend_ref"),
         enabled,
+        organization_id,
     )
 
 

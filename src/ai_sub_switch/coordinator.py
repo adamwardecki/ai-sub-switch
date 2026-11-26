@@ -1,5 +1,9 @@
+import sqlite3
+import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime
 from time import monotonic, sleep
+from types import SimpleNamespace
 from uuid import uuid4
 
 from .desktop import DesktopUnavailable
@@ -30,10 +34,13 @@ def tick(
     handoff,
     live=False,
     codex=None,
+    observed=False,
 ):
     claude = tuple(a for a in config.accounts if a.provider == "claude")
     unlocked = desktop.unlocked()
-    if unlocked:
+    if observed:
+        active = queue.get("active")
+    elif unlocked:
         active = provider.active(claude)
         previous = queue.get("active")
         if active and (previous is None or active == previous):
@@ -55,17 +62,24 @@ def tick(
     pending = [turn for turn in queue.pending() if turn.session_id == session]
     for turn in pending:
         latest = conductor.blocked(turn.session_id, since, turn.account_id)
-        if not latest or latest.turn_id != turn.turn_id:
+        if not latest or latest.turn_id != turn.turn_id or latest.source != turn.source:
             queue.transition(turn, "pending", "cancelled", "The source turn changed")
             continue
-        if not active or active != turn.account_id:
+        if not active:
+            return "Waiting for an enrolled Claude login"
+        if active != turn.account_id and not observed:
             queue.transition(
                 turn, "pending", "attention", "Active Claude account changed"
             )
             continue
         availability = provider.usage(claude)
         now = datetime.now(UTC)
-        selection = select_target(turn, config, availability, now)
+        source = turn
+        if observed and active != turn.account_id:
+            current = availability.get(active)
+            if current and current.state == "ready":
+                source = replace(turn, account_id=active)
+        selection = select_target(source, config, availability, now)
         if selection.kind == "wait" and codex:
             for account in config.accounts:
                 if account.enabled and account.provider == "codex":
@@ -85,6 +99,10 @@ def tick(
             return (
                 f"Would {action} using {selection.account_id} / {selection.model.model}"
             )
+        if queue.get("paused") == "1":
+            return "Recovery paused"
+        if not queue.can_attempt(session):
+            return "Waiting after repeated recovery attempts"
         try:
             desktop.front()
         except DesktopUnavailable as exc:
@@ -96,34 +114,60 @@ def tick(
         marker = uuid4().hex
         if not queue.transition(turn, "pending", "preparing", marker):
             continue
+        queue.record_attempt(turn)
         try:
             desktop.require()
             if same_thread:
                 handoff.prepare_retry(turn)
                 current = conductor.blocked(turn.session_id, since, turn.account_id)
-                if not current or current.turn_id != turn.turn_id:
+                if (
+                    not current
+                    or current.turn_id != turn.turn_id
+                    or current.source != turn.source
+                ):
                     queue.transition(
                         turn, "preparing", "cancelled", "The source turn changed"
                     )
                     continue
+            if queue.get("paused") == "1":
+                queue.transition(turn, "preparing", "pending", "Recovery paused")
+                return "Recovery paused"
+            if provider.active(claude) != active:
+                queue.transition(turn, "preparing", "attention", "Claude login changed")
+                return "Claude login changed during recovery"
             if target.provider == "claude" and target.id != active:
                 if conductor.busy():
                     queue.transition(turn, "preparing", "pending", "Claude became busy")
                     return "Waiting for other Claude work to settle"
                 provider.activate(target, claude)
                 queue.set("active", target.id)
+                queue.set("account_since", datetime.now(UTC).isoformat())
             if not same_thread:
                 destination = handoff.prepare(turn, selection.model, title, marker)
             latest = conductor.blocked(turn.session_id, since, turn.account_id)
-            if not latest or latest.turn_id != turn.turn_id:
+            if (
+                not latest
+                or latest.turn_id != turn.turn_id
+                or latest.source != turn.source
+            ):
                 queue.transition(
                     turn, "preparing", "cancelled", "The source turn changed"
                 )
                 continue
+            if queue.get("paused") == "1":
+                queue.transition(turn, "preparing", "pending", "Recovery paused")
+                return "Recovery paused"
+            if provider.active(claude) != queue.get("active"):
+                queue.transition(turn, "preparing", "attention", "Claude login changed")
+                return "Claude login changed before submission"
             if same_thread:
                 cursor = conductor.retry_cursor(turn.session_id)
                 current = conductor.blocked(turn.session_id, since, turn.account_id)
-                if not current or current.turn_id != turn.turn_id:
+                if (
+                    not current
+                    or current.turn_id != turn.turn_id
+                    or current.source != turn.source
+                ):
                     queue.transition(
                         turn, "preparing", "cancelled", "The source turn changed"
                     )
@@ -137,7 +181,7 @@ def tick(
                 ):
                     return "Submission intent could not be recorded"
                 handoff.submit(turn, destination, marker, title)
-        except (RuntimeError, OSError, ValueError) as exc:
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
             queue.transition(turn, "preparing", "attention", str(exc))
             return f"Recovery needs attention: {exc}"
         return reconcile(queue, conductor, session, wait=True)
@@ -145,8 +189,6 @@ def tick(
 
 
 def reconcile(queue, conductor, session, wait=False):
-    from types import SimpleNamespace
-
     for row in queue.status():
         state = row["state"]
         if row["session"] != session or state not in {"submitting", "retrying"}:
@@ -175,3 +217,112 @@ def reconcile(queue, conductor, session, wait=False):
             sleep(0.2)
         return "Submission outcome is unconfirmed; inspect the chat before retrying"
     return None
+
+
+# Collect the entire batch before changing a shared login. Otherwise a second
+# chat's old failure would be attributed to the account selected for the first.
+def tick_all(
+    queue, config, since, conductor, provider, desktop, handoff, live=False, codex=None
+):
+    claude = tuple(a for a in config.accounts if a.provider == "claude")
+    previous = queue.get("active")
+    active = provider.active(claude) if desktop.unlocked() else previous
+    changed = bool(previous) and active != previous
+    if changed:
+        for turn in queue.pending():
+            queue.transition(
+                turn, "pending", "attention", "Claude login changed outside recovery"
+            )
+        queue.set("account_since", datetime.now(UTC).isoformat())
+    if active:
+        queue.set("active", active)
+    elif desktop.unlocked():
+        queue.set("active", "")
+    reports = {}
+    sessions = conductor.sessions()
+    account_since = queue.get("account_since")
+    for session in sessions:
+        try:
+            if turn := conductor.blocked(session, since, active):
+                inserted = queue.add(turn)
+                if active and (
+                    account_since
+                    and turn.observed_at < datetime.fromisoformat(account_since)
+                ):
+                    # Existing pending records retain their original account and
+                    # were already observed before our own switch.
+                    existing = next(
+                        (
+                            t
+                            for t in queue.pending()
+                            if t.session_id == session and t.turn_id == turn.turn_id
+                        ),
+                        None,
+                    )
+                    if existing and (inserted or existing.account_id is None):
+                        queue.transition(
+                            turn,
+                            "pending",
+                            "attention",
+                            "Failure predates the observed account change",
+                        )
+                elif active:
+                    for pending in queue.pending():
+                        if (
+                            pending.session_id == session
+                            and pending.turn_id == turn.turn_id
+                        ):
+                            queue.identify(pending, active)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            reports[session] = f"Observation needs attention: {exc}"
+    # Include disappeared sessions to cancel stale work and reconcile receipts.
+    queued = list(dict.fromkeys(row["session"] for row in queue.status()))
+    for session in queued:
+        if session in reports:
+            continue
+        try:
+            receipt = reconcile(queue, conductor, session)
+            current = conductor.blocked(session, since, active)
+            if current:
+                for row in queue.status():
+                    if (
+                        row["session"] == session
+                        and row["state"] in {"preparing", "attention"}
+                        and row["turn"] != current.turn_id
+                    ):
+                        stale = SimpleNamespace(session_id=session, turn_id=row["turn"])
+                        queue.transition(
+                            stale, row["state"], "cancelled", "The source turn changed"
+                        )
+            unresolved = any(
+                row["session"] == session
+                and row["state"] in {"preparing", "submitting", "retrying", "attention"}
+                for row in queue.status()
+            )
+            if unresolved:
+                reports[session] = (
+                    receipt or "Recovery needs attention; inspect the chat"
+                )
+                continue
+            reports[session] = tick(
+                queue,
+                config,
+                session,
+                since,
+                conductor,
+                provider,
+                desktop,
+                handoff,
+                live,
+                codex,
+                observed=True,
+            )
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            sqlite3.Error,
+            subprocess.SubprocessError,
+        ) as exc:
+            reports[session] = f"Recovery needs attention: {exc}"
+    return {"observed_chats": len(sessions), "reports": reports}
