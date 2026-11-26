@@ -60,16 +60,18 @@ After Task 1 passes: Task 2 → Task 3 → Task 4 → Task 5 → Task 6 → Task
 
 ## Task 1: Establish the standalone recovery contract
 
+**Execution result (2026-11-26):** The supported standalone retry interface could not be established. See the [capability report](../../feasibility/conductor-background-recovery.md). The live experiment and Tasks 2–9 are waiting on that interface.
+
 **Files:** Create `docs/feasibility/conductor-background-recovery.md`; disposable artifacts only under `.context/background-feasibility/`.
 
 **Interfaces:** Produces a documented pass/fail matrix and exact external contract for Task 2: transport/startup/authentication lifecycle, supported versions, session/turn revision, retry inputs, request identity, receipt lookup, replay lineage, completion/quota outcomes, account pickup evidence, and concurrent user-action behavior.
 
-- [ ] **Step 1: Review supported local capabilities.** Read current bundled Conductor instructions and official API documentation; inspect tool schemas without invoking mutations. Record sources and versions. Distinguish supported standalone access from tools only exposed to a running agent. Do not copy tokens into evidence.
-- [ ] **Step 2: Record the control contract or stop.** Identify exact supported read and retry operations, preservation of original input/attachments/model/effort, precondition/cancellation semantics and retry idempotency. Identify how independent-service authentication survives restart. If unsupported, record the missing API requirements and stop Tasks 2–9.
+- [x] **Step 1: Review supported local capabilities.** Read current bundled Conductor instructions and official API documentation; inspect tool schemas without invoking mutations. Record sources and versions. Distinguish supported standalone access from tools only exposed to a running agent. Do not copy tokens into evidence.
+- [x] **Step 2: Record the control contract or stop.** Identify exact supported read and retry operations, preservation of original input/attachments/model/effort, precondition/cancellation semantics and retry idempotency. Identify how independent-service authentication survives restart. If unsupported, record the missing API requirements and stop Tasks 2–9.
 - [ ] **Step 3: Prepare a bounded disposable experiment.** Specify workspace/session IDs, enrolled source/target accounts, affected shared-login scope, original account restoration, expected receipts and failure cleanup. Use an existing confirmed limit or a supported test facility; do not intentionally burn a subscription to manufacture exhaustion. Request live authorization only for this concrete procedure if not already granted.
 - [ ] **Step 4: Execute the authorized experiment.** Recover with Conductor unfocused and Accessibility unused. Preserve an attachment and original turn context; prove selected-account pickup by the resumed process, including idle-process reuse. Verify shared-login safety with unrelated Conductor and non-Conductor activity, and the activation race. A second status poll alone is not proof of safe coordination.
 - [ ] **Step 5: Exercise submission uncertainty and concurrent actions.** Confirm native deduplication or receipt-based non-replay after a lost response. Race recovery against cancellation/manual retry/new input using disposable work; require server-side preconditions that reject stale submissions. Test app restart and locked Keychain behavior. If an essential semantic cannot be demonstrated, mark the gate failed.
-- [ ] **Step 6: Publish evidence and commit.** Each gate must have a dated observation, sanitized evidence and pass/fail result. Unavailable evidence is a failure to pass, not a presumed pass. Commit message: `docs: establish background recovery capability gate`. A failed gate is a valid outcome of this task, but is not a completed product.
+- [x] **Step 6: Publish evidence and commit.** Each gate must have a dated observation, sanitized evidence and pass/fail result. Unavailable evidence is a failure to pass, not a presumed pass. Commit message: `docs: establish background recovery capability gate`. A failed gate is a valid outcome of this task, but is not a completed product.
 
 ## Task 2: Implement the supported Conductor control adapter
 
