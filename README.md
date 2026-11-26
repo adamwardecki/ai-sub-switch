@@ -176,3 +176,20 @@ swift test --package-path native/helper
 
 [MIT](LICENSE). This is an independent project and is not affiliated with
 Conductor, Anthropic, or OpenAI.
+
+### Held failures and stale attention
+
+The monitor automatically clears unsent `attention` and `preparing` records when
+the source chat is no longer quota-blocked or has moved to a different turn.
+Unconfirmed `retrying` and `submitting` records are retained until a receipt proves
+what happened; cleanup never makes them eligible for another automatic send.
+
+To explicitly recheck a current failure held after a login change:
+
+```sh
+aisub recheck --session CHAT_UUID
+```
+
+This queues a request for that exact turn. The monitor revalidates it and normal
+account, pause, foreground and helper checks still apply. The command neither
+clicks Retry itself nor resets the helper's durable duplicate protection.

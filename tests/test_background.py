@@ -254,3 +254,87 @@ def test_batch_reuses_ready_account_whose_reading_predates_source_failure(tmp_pa
         env.cycle(queue)
         assert env.switches == ["b"]
         assert env.sent == ["one", "two"]
+
+
+@pytest.mark.parametrize("state", ["attention", "preparing"])
+def test_old_unsent_recovery_clears_when_chat_is_no_longer_blocked(tmp_path, state):
+    env = Environment()
+    with Queue(tmp_path / "state") as queue:
+        queue.add(env.turns["one"])
+        queue.transition(env.turns["one"], "pending", state, "old")
+        del env.turns["one"]
+        env.cycle(queue, live=False)
+        assert queue.status()[0]["state"] == "cancelled"
+
+
+def test_recheck_releases_current_attention_but_preserves_source(tmp_path):
+    env = Environment()
+    env.turns.pop("two")
+    with Queue(tmp_path / "state") as queue:
+        queue.add(env.turns["one"])
+        queue.transition(
+            env.turns["one"],
+            "pending",
+            "attention",
+            "Claude login changed outside recovery",
+        )
+        queue.set("recheck:one", "t-one")
+        env.active_account = "b"
+        env.cycle(queue)
+        assert env.sent == ["one"]
+        assert queue.get("recheck:one") is None
+        assert queue.status()[0]["state"] == "verified"
+
+
+@pytest.mark.parametrize("state", ["retrying", "submitting"])
+def test_recheck_cannot_rearm_uncertain_submission(tmp_path, state):
+    env = Environment()
+    env.turns.pop("two")
+    env.observer.receipt = lambda *_: False
+    with Queue(tmp_path / "state") as queue:
+        queue.add(env.turns["one"])
+        queue.transition(
+            env.turns["one"],
+            "pending",
+            state,
+            "20" if state == "retrying" else "destination:marker",
+        )
+        queue.set("recheck:one", "t-one")
+        env.cycle(queue)
+        assert not env.sent
+        assert queue.status()[0]["state"] == state
+
+
+def test_old_recheck_does_not_authorize_different_turn(tmp_path):
+    env = Environment()
+    env.turns.pop("two")
+    with Queue(tmp_path / "state") as queue:
+        queue.add(env.turns["one"])
+        queue.transition(
+            env.turns["one"],
+            "pending",
+            "attention",
+            "Claude login changed outside recovery",
+        )
+        queue.set("recheck:one", "different-turn")
+        env.cycle(queue)
+        assert not env.sent
+        assert queue.status()[0]["state"] == "attention"
+
+
+@pytest.mark.parametrize("state", ["retrying", "submitting"])
+def test_cleanup_preserves_uncertain_send_when_chat_moves_on(tmp_path, state):
+    env = Environment()
+    env.observer.receipt = lambda *_: False
+    with Queue(tmp_path / "state") as queue:
+        queue.add(env.turns["one"])
+        queue.transition(
+            env.turns["one"],
+            "pending",
+            state,
+            "20" if state == "retrying" else "destination:marker",
+        )
+        env.turns.clear()
+        env.cycle(queue)
+        assert queue.status()[0]["state"] == state
+        assert env.sent == []

@@ -70,6 +70,11 @@ def parser():
         "status", help="Show monitoring health and pending recovery"
     )
     status.add_argument("--json", action="store_true")
+    recheck = actions.add_parser(
+        "recheck",
+        help="Recheck a held quota failure without resetting uncertain submissions",
+    )
+    recheck.add_argument("--session", type=UUID, required=True)
     for command in ("pause", "resume", "doctor", "validate"):
         actions.add_parser(command)
     run = actions.add_parser("run", help="Discover and watch eligible Conductor chats")
@@ -684,6 +689,38 @@ def main(argv=None):
         if args.command == "validate":
             load_config(args.config)
             print("Configuration is valid")
+            return 0
+        if args.command == "recheck":
+            config = load_config(args.config)
+            session = str(args.session)
+            with Queue(args.state) as queue:
+                rows = [row for row in queue.status() if row["session"] == session]
+                if any(
+                    row["state"] in {"preparing", "retrying", "submitting"}
+                    for row in rows
+                ):
+                    raise RuntimeError(
+                        "This chat has an unfinished or uncertain attempt; recheck cannot reset it"
+                    )
+                turn = Conductor(config.conductor_db).blocked(
+                    session, datetime.min.replace(tzinfo=UTC), None
+                )
+                if not turn:
+                    print(
+                        "This chat is no longer quota-blocked; the monitor will clear stale attention"
+                    )
+                    return 0
+                if not any(
+                    row["turn"] == turn.turn_id and row["state"] == "attention"
+                    for row in rows
+                ):
+                    raise RuntimeError(
+                        "The current blocked turn has no held recovery to recheck"
+                    )
+                queue.set(f"recheck:{session}", turn.turn_id)
+                print(
+                    "Recheck queued for the current turn. The running monitor will revalidate it before recovery."
+                )
             return 0
         if args.command in {"status", "pause", "resume"}:
             with Queue(args.state) as queue:

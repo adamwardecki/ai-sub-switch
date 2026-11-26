@@ -78,6 +78,13 @@ class Queue:
                 "INSERT OR REPLACE INTO settings VALUES (?,?)", (key, value)
             )
 
+    def take(self, key):
+        with self.db:
+            row = self.db.execute(
+                "DELETE FROM settings WHERE key=? RETURNING value", (key,)
+            ).fetchone()
+            return row[0] if row else None
+
     def add(self, turn):
         payload = asdict(turn)
         for key in ("observed_at", "resets_at"):

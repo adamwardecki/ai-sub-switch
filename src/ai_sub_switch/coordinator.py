@@ -290,17 +290,29 @@ def tick_all(
         try:
             receipt = reconcile(queue, conductor, session)
             current = conductor.blocked(session, since, active)
-            if current:
-                for row in queue.status():
-                    if (
-                        row["session"] == session
-                        and row["state"] in {"preparing", "attention"}
-                        and row["turn"] != current.turn_id
-                    ):
-                        stale = SimpleNamespace(session_id=session, turn_id=row["turn"])
-                        queue.transition(
-                            stale, row["state"], "cancelled", "The source turn changed"
-                        )
+            requested = queue.take(f"recheck:{session}")
+            for row in queue.status():
+                if row["session"] != session or row["state"] not in {
+                    "preparing",
+                    "attention",
+                }:
+                    continue
+                recorded = SimpleNamespace(session_id=session, turn_id=row["turn"])
+                if current is None or row["turn"] != current.turn_id:
+                    queue.transition(
+                        recorded,
+                        row["state"],
+                        "cancelled",
+                        "The source turn is no longer blocked",
+                    )
+                elif (
+                    requested == current.turn_id
+                    and active
+                    and row["state"] == "attention"
+                ):
+                    queue.transition(
+                        recorded, "attention", "pending", "Explicit recheck requested"
+                    )
             unresolved = any(
                 row["session"] == session
                 and row["state"] in {"preparing", "submitting", "retrying", "attention"}
