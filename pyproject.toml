@@ -30,6 +30,10 @@ Changelog = "https://github.com/adamwardecki/ai-sub-switch/blob/main/CHANGELOG.m
 aisub = "ai_sub_switch.cli:main"
 
 [dependency-groups]
+build = [
+    "certifi>=2026.11.20",
+    "pyinstaller==6.22.3",
+]
 dev = ["pytest>=8", "ruff>=0.11"]
 
 [build-system]

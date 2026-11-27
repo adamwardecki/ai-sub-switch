@@ -3,6 +3,19 @@ import ApplicationServices
 import Darwin
 import HelperCore
 
+// Packaging probe: report the real process's trust without opening its
+// socket, accessing production state, prompting for permission, or clicking.
+if CommandLine.arguments.dropFirst().elementsEqual(["--probe-access"]) {
+    let result: [String: Any] = [
+        "accessibility_trusted": AXIsProcessTrusted(),
+        "app_path": Bundle.main.bundlePath,
+    ]
+    let data = try JSONSerialization.data(withJSONObject: result)
+    FileHandle.standardOutput.write(data)
+    FileHandle.standardOutput.write(Data([10]))
+    exit(0)
+}
+
 umask(0o077)
 let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ai-sub-switch")
 let socketPath = directory.appendingPathComponent("helper.sock").path
