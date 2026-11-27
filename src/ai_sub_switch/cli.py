@@ -269,6 +269,7 @@ def watch(args, config, queue, desktop, session):
                     codex if args.cross_provider else None,
                 )
                 report = json.dumps(summary, sort_keys=True)
+                health["helper_error"] = getattr(desktop, "error", None)
                 queue.set(
                     "monitor",
                     json.dumps(

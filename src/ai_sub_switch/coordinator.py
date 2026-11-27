@@ -56,10 +56,11 @@ def tick(
         turn := conductor.blocked(session, since, active)
     ):
         queue.add(turn)
-    if not unlocked:
-        return "Waiting for unlock"
-
     pending = [turn for turn in queue.pending() if turn.session_id == session]
+    if not pending:
+        return "No eligible blocked turn"
+    if not unlocked:
+        return getattr(desktop, "error", None) or "Waiting for unlock"
     for turn in pending:
         latest = conductor.blocked(turn.session_id, since, turn.account_id)
         if not latest or latest.turn_id != turn.turn_id or latest.source != turn.source:

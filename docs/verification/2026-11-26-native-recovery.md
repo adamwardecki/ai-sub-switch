@@ -46,3 +46,39 @@ chat became working; the helper refused the obsolete source. Its intent ledger
 contains no retry for this chat. This is evidence of the source-change guard, not
 a successful automatic rotation or Retry. Full positive native recovery remains
 unverified.
+
+## Misleading unlock status and identity timeout — November 27
+
+The 08:27 UTC monitor snapshot labeled completed/cancelled history as waiting
+for unlock. A failed helper status request was also treated as a locked desktop.
+The coordinator now checks whether recovery is pending before reporting a wait,
+and reports the helper error when desktop state cannot be read. Monitor health
+captures helper errors from the scan as well as its initial health check.
+
+A later genuine failure in `Posthog Observability Enable` reached preparation,
+then entered attention at 08:29:50 UTC when `cswap status --json` exceeded its
+30-second deadline. The native intent ledger was empty: no Retry was submitted.
+The pinned backend's status implementation reads local login metadata and then
+fetches usage, even though identity checks do not need usage. Bundled-backend
+identity checks now read the same local configuration and enrollment metadata,
+using the pinned backend's path resolution, without fetching usage or accessing
+credentials. They require a unique email/organization identity and reject
+missing, malformed, unmanaged and API-key records. Explicit external backend
+paths retain their JSON status contract. Quota selection still requires fresh
+usage data and switching still uses the backend's switch command.
+
+Regression tests reproduced the network timeout before the change. All 96
+Python tests now pass; Ruff and whitespace checks pass. The live local identity
+read took 22 ms. Three helper reads reported unlocked and Accessibility allowed.
+The updated wheel was installed and the existing launchd service restarted;
+the exact held turn was queued using `aisub recheck`. Positive native recovery
+remains unverified until a Conductor Retry receipt and successful continuation
+are observed.
+
+At 08:35:08 UTC the installed service completed its scan of 60 eligible chats.
+Completed history no longer showed unlock warnings. The rechecked turn remained
+pending with `Waiting for Conductor to be the foreground app`. An independent
+`lsappinfo` foreground query identified Dia (`company.thebrowser.dia`), agreeing
+with the helper. No permissions change or helper rebuild was needed for this
+update. Source/tests/scripts format checks pass; a repository-wide format check
+also flags pre-existing Python snippets in the November 18 plan (left unchanged).

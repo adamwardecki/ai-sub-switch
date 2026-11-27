@@ -106,11 +106,61 @@ class Cswap:
         return self.enrolled()
 
     def active(self, accounts):
-        row = self._command("status").get("active") or {}
+        bundled = Path(sys.executable).absolute().with_name("cswap")
+        if Path(self.executable).resolve() == bundled.resolve():
+            row = self._local_identity()
+        else:
+            # Explicit external backends retain their own identity contract.
+            row = self._command("status").get("active") or {}
         if row.get("managed") is False:
             return None
         matches = [account.id for account in accounts if self.matches(row, account)]
         return matches[0] if len(matches) == 1 else None
+
+    @staticmethod
+    def _local_identity():
+        """Read the pinned backend's login metadata without fetching usage.
+
+        cswap 1.2.0 status reads these same files, then fetches quota data.
+        Recovery preconditions must not wait on that network request. Keep
+        path resolution in the pinned package (including custom profiles).
+        This reads no credential store and never migrates or writes metadata.
+        """
+        from claude_swap.paths import get_backup_root, get_global_config_path
+
+        try:
+            config = json.loads(get_global_config_path().read_text())
+            sequence = json.loads((get_backup_root() / "sequence.json").read_text())
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(config, dict) or not isinstance(sequence, dict):
+            return {}
+        identity = config.get("oauthAccount")
+        stored = sequence.get("accounts")
+        if not isinstance(identity, dict) or not isinstance(stored, dict):
+            return {}
+        email = identity.get("emailAddress")
+        org = identity.get("organizationUuid") or ""
+        if not isinstance(email, str) or not email or not isinstance(org, str):
+            return {}
+        matches = [
+            (number, row)
+            for number, row in stored.items()
+            if isinstance(row, dict)
+            and row.get("email") == email
+            and (row.get("organizationUuid") or "") == org
+        ]
+        if len(matches) != 1:
+            return {}
+        number, row = matches[0]
+        if row.get("kind") == "api_key":
+            return {}
+        return {
+            "email": email,
+            "organizationUuid": org,
+            "alias": row.get("alias"),
+            "number": number,
+        }
 
     def usage(self, accounts):
         rows = self._command("list").get("accounts", [])

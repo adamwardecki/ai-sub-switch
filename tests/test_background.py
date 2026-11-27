@@ -338,3 +338,23 @@ def test_cleanup_preserves_uncertain_send_when_chat_moves_on(tmp_path, state):
         env.cycle(queue)
         assert queue.status()[0]["state"] == state
         assert env.sent == []
+
+
+def test_finished_history_does_not_wait_for_unlock(tmp_path):
+    env = Environment()
+    with Queue(tmp_path / "state") as queue:
+        queue.add(env.turns["one"])
+        queue.transition(env.turns["one"], "pending", "cancelled")
+        env.turns.clear()
+        env.unlocked = False
+        result = env.cycle(queue)
+        assert result["reports"]["one"] == "No eligible blocked turn"
+
+
+def test_helper_failure_is_not_reported_as_locked_desktop(tmp_path):
+    env = Environment()
+    env.unlocked = False
+    env.desktop.error = "Helper response timed out"
+    with Queue(tmp_path / "state") as queue:
+        result = env.cycle(queue)
+        assert result["reports"]["one"] == "Helper response timed out"
