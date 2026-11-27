@@ -121,6 +121,27 @@ def smoke(app: Path, architecture: str) -> None:
             assert json.loads(invoke("cli", "status", "--json"))["paused"] is True
             assert json.loads(invoke("menu-resume"))["recovery"] == "stopped"
             assert json.loads(invoke("cli", "status", "--json"))["paused"] is False
+            frames = [
+                {"id": str(index), "version": 1, "command": command, "args": {}}
+                for index, command in enumerate(("pause", "status", "resume", "status"))
+            ]
+            replies = subprocess.check_output(
+                [str(host), "--engine", "app-server"],
+                cwd=test_home,
+                env=environment,
+                text=True,
+                input="".join(json.dumps(frame) + "\n" for frame in frames),
+                timeout=30,
+            )
+            rows = [json.loads(line) for line in replies.splitlines()]
+            assert [row["id"] for row in rows] == ["0", "1", "2", "3"]
+            assert [row["data"]["recovery"] for row in rows] == [
+                "paused",
+                "paused",
+                "stopped",
+                "stopped",
+            ]
+
             assert json.loads(invoke("probe"))["local_identity_present"] is False
             identity = {
                 "email": "fixture@example.invalid",
@@ -148,6 +169,13 @@ def smoke(app: Path, architecture: str) -> None:
                 "local_identity_present": True,
                 "tls": True,
             }
+            assert "Native engine client read two replies" in subprocess.check_output(
+                [str(host), "--gui-status-probe"],
+                cwd=test_home,
+                env=environment,
+                text=True,
+                timeout=30,
+            )
             helper = json.loads(
                 subprocess.check_output(
                     [str(host), "--helper-probe"],

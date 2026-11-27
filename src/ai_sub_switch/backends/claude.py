@@ -7,6 +7,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from ..contracts import Binding, verify_binding
 from ..domain import Account, Availability
 from ..rules import CLAUDE_FRESHNESS
 
@@ -29,12 +30,15 @@ def _timestamp(value):
 
 
 class Cswap:
-    def __init__(self, executable):
-        self.executable = executable
+    def __init__(self, executable, *, bundled=False):
+        self.argv = (
+            tuple(executable) if isinstance(executable, tuple) else (executable,)
+        )
+        self.bundled = bundled
 
     def _command(self, *args):
         result = subprocess.run(
-            [self.executable, *args, "--json"],
+            [*self.argv, *args, "--json"],
             capture_output=True,
             timeout=30,
             stdin=subprocess.DEVNULL,
@@ -98,7 +102,7 @@ class Cswap:
 
     def enroll(self, label):
         # add is interactive and does not support --json in cswap 1.2.0.
-        result = subprocess.run([self.executable, "add", "--alias", label], check=False)
+        result = subprocess.run([*self.argv, "add", "--alias", label], check=False)
         if result.returncode:
             raise RuntimeError(
                 "Account enrollment failed; sign in through Claude Code and try again"
@@ -107,7 +111,7 @@ class Cswap:
 
     def active(self, accounts):
         bundled = Path(sys.executable).absolute().with_name("cswap")
-        if Path(self.executable).resolve() == bundled.resolve():
+        if self.bundled or Path(self.argv[0]).resolve() == bundled.resolve():
             row = self._local_identity()
         else:
             # Explicit external backends retain their own identity contract.
@@ -217,3 +221,74 @@ class Cswap:
         self._command("switch", reference)
         if self.active(accounts) != account.id:
             raise RuntimeError("Claude account identity could not be verified")
+
+
+class DefaultClaudeBackend:
+    """Provider contract for the existing, explicitly scoped Claude login."""
+
+    scope = "claude:default"
+
+    def __init__(self, switcher: Cswap, executable: Path) -> None:
+        self.switcher = switcher
+        self.executable = executable.absolute()
+
+    @staticmethod
+    def _check_profile() -> None:
+        if os.environ.get("CLAUDE_CONFIG_DIR") or os.environ.get(
+            "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+        ):
+            raise ValueError("This operation requires the default Claude profile")
+
+    def binding(self, account: Account) -> Binding:
+        self._check_profile()
+        if account.provider != "claude":
+            raise ValueError("Account is not a Claude account")
+        return Binding(
+            "claude",
+            account.id,
+            self.scope,
+            self.executable,
+            "default",
+            datetime.now(UTC),
+        )
+
+    def enrolled(self) -> tuple[Account, ...]:
+        self._check_profile()
+        return self.switcher.enrolled()
+
+    def active(self, scope_id: str) -> str | None:
+        if scope_id != self.scope:
+            return None
+        return self.switcher.active(self.enrolled())
+
+    def fresh_for(self, account: Account) -> timedelta:
+        return CLAUDE_FRESHNESS
+
+    def can_activate(self, account: Account) -> bool:
+        return account.provider == "claude" and account.enabled
+
+    def usage_many(self, accounts: tuple[Account, ...]) -> dict[str, Availability]:
+        self._check_profile()
+        return self.switcher.usage(accounts)
+
+    def usage(self, account: Account, binding: Binding) -> Availability:
+        if not verify_binding(self.binding(account), binding):
+            return Availability(
+                account.id, "unknown", None, datetime.now(UTC), "Unverified profile"
+            )
+        return self.usage_many((account,)).get(account.id) or Availability(
+            account.id, "unknown", None, datetime.now(UTC), "No quota reading"
+        )
+
+    def activate(self, account: Account, binding: Binding) -> None:
+        if not self.can_activate(account) or not verify_binding(
+            self.binding(account), binding
+        ):
+            raise ValueError(
+                "Cannot activate this account in the default Claude profile"
+            )
+        accounts = self.enrolled()
+        matches = [item for item in accounts if item.id == account.id]
+        if len(matches) != 1 or not matches[0].enabled:
+            raise ValueError("The enrolled Claude account could not be verified")
+        self.switcher.activate(matches[0], accounts)

@@ -10,6 +10,7 @@ from importlib.metadata import version
 import certifi
 from claude_swap.cli import main as cswap_main
 
+from ai_sub_switch.app_api import serve
 from ai_sub_switch.cli import DEFAULT_CONFIG, ROOT
 from ai_sub_switch.cli import main as switcher_main
 from ai_sub_switch.menu_status import menu_status, set_menu_pause
@@ -25,6 +26,11 @@ def main() -> int | None:
         del sys.argv[1:3]
         return cswap_main()
     args = sys.argv[1:]
+    if args == ["app-server"]:
+        serve(
+            sys.stdin.buffer, sys.stdout.buffer, DEFAULT_CONFIG, ROOT / "state.sqlite3"
+        )
+        return 0
     if args in (["menu-status"], ["menu-pause"], ["menu-resume"]):
         state_path = ROOT / "state.sqlite3"
         try:
@@ -51,7 +57,7 @@ def main() -> int | None:
         )
         return 0
     print(
-        "Usage: engine {cli | backend claude | menu-status | menu-pause | menu-resume | probe}",
+        "Usage: engine {cli | backend claude | app-server | menu-status | menu-pause | menu-resume | probe}",
         file=sys.stderr,
     )
     return 2
