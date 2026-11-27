@@ -162,3 +162,10 @@ public final class IntentLedger {
         } catch { try? db.execute("ROLLBACK"); throw error }
     }
 }
+
+// AppKit's process/desktop state follows the main run loop. IPC workers must
+// not create/read their own NSWorkspace view on a thread without a run loop.
+public func onMainThread<T>(_ read: () -> T) -> T {
+    if Thread.isMainThread { return read() }
+    return DispatchQueue.main.sync(execute: read)
+}

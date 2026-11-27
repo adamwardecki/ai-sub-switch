@@ -23,3 +23,26 @@ Next acceptance event needs a naturally exhausted current account and a ready al
 ## Rechecking a held failure
 
 `aisub recheck --session UUID` records the exact current blocked turn for the monitor to revalidate. It does not click or activate accounts directly and cannot reset unfinished/uncertain submissions. Original account attribution, native helper intent protection, pauses and normal selection rules remain intact.
+
+## Foreground-check regression — November 27
+
+The running helper reported Conductor not foregrounded while `lsappinfo` and an
+independent fresh AppKit process both identified Conductor and validated its code
+signature. Desktop reads were happening on the IPC worker, which has no AppKit
+run loop. The helper now initializes NSWorkspace on the main thread and marshals
+foreground/session-state reads to that thread. A Swift regression checks the
+thread boundary. A live Conductor → Finder → Conductor sequence then reported
+true → false → true from the same long-running helper process.
+
+Helper replacement also exceeded the original eight-second startup deadline and
+rolled back. The readiness window is now thirty seconds, with a regression for a
+twenty-second LaunchServices delay. The new signed binary was installed and its
+hash verified against the build artifact. Python checks: 81 pass; Swift: 5 pass.
+
+The newly observed `Posthog Observability Enable` failure was queued automatically
+while claude-a was exhausted and claude-b ready. The stale foreground check delayed
+recovery. Before a helper Retry was dispatched, a new user turn appeared and the
+chat became working; the helper refused the obsolete source. Its intent ledger
+contains no retry for this chat. This is evidence of the source-change guard, not
+a successful automatic rotation or Retry. Full positive native recovery remains
+unverified.

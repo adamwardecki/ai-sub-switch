@@ -112,7 +112,7 @@ def start_helper():
 
 
 def wait_for_helper():
-    deadline = monotonic() + 8
+    deadline = monotonic() + 30
     while True:
         try:
             return HelperClient().request(command="status")

@@ -19,7 +19,7 @@ func response(_ request: Request, ledger: IntentLedger) throws -> [String: Any] 
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
     }
     if request.command == "status" || request.command == "request-access" {
-        let app = NSWorkspace.shared.frontmostApplication
+        let app = onMainThread { NSWorkspace.shared.frontmostApplication }
         let verified = app.map { (try? verifyConductor($0)) != nil } ?? false
         return ["version":1, "ok":true, "accessibility_trusted":AXIsProcessTrusted(),
                 "session_state":sessionState(), "front_conductor":verified,
@@ -100,6 +100,7 @@ func listen() throws {
 
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
+_ = NSWorkspace.shared
 DispatchQueue.global(qos: .utility).async {
     do { try listen() }
     catch {

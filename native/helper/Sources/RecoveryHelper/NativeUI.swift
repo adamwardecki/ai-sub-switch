@@ -9,7 +9,8 @@ let conductorDatabase = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/com.conductor.app/conductor.db").path
 
 func sessionState() -> String {
-    guard let state = CGSessionCopyCurrentDictionary() as? [String: Any],
+    let session = onMainThread { CGSessionCopyCurrentDictionary() as? [String: Any] }
+    guard let state = session,
           state["kCGSSessionOnConsoleKey"] as? Bool == true,
           state["kCGSessionLoginDoneKey"] as? Bool == true else { return "unknown" }
     return state["CGSSessionScreenIsLocked"] as? Bool == true ? "locked" : "unlocked"
@@ -35,7 +36,7 @@ func verifyConductor(_ app: NSRunningApplication) throws {
 func front() throws -> pid_t {
     guard sessionState() == "unlocked" else { throw HelperError.refused("Waiting for an unlocked desktop") }
     guard AXIsProcessTrusted() else { throw HelperError.refused("Grant Accessibility to AI Subscription Switcher Helper") }
-    guard let app = NSWorkspace.shared.frontmostApplication else { throw HelperError.refused("No foreground application") }
+    guard let app = onMainThread({ NSWorkspace.shared.frontmostApplication }) else { throw HelperError.refused("No foreground application") }
     try verifyConductor(app)
     return app.processIdentifier
 }

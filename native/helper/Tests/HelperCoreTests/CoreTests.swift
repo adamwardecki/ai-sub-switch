@@ -11,6 +11,15 @@ final class CoreTests: XCTestCase {
         body.merge(extra) { _, new in new }
         return try Request(data: JSONSerialization.data(withJSONObject: body))
     }
+    func testDesktopReadsRunOnMainThread() {
+        let done = expectation(description: "main-thread desktop read")
+        DispatchQueue.global().async {
+            let isMain = onMainThread { Thread.isMainThread }
+            XCTAssertTrue(isMain)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+    }
     func testProtocolRejectsUnboundedActions() throws {
         XCTAssertEqual(try request().session, session)
         XCTAssertThrowsError(try request(["command": "click"]))
