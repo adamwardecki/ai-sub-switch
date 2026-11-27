@@ -11,6 +11,7 @@ def test_menu_status_does_not_create_state(tmp_path):
     state = tmp_path / "state.sqlite3"
     assert menu_status(config, state) == {
         "version": 1,
+        "can_control": False,
         "accounts": [],
         "recovery": "unconfigured",
         "pending": 0,
@@ -54,6 +55,7 @@ backend_ref = "private-backend-reference"
     before = state.read_bytes()
     assert menu_status(config, state) == {
         "version": 1,
+        "can_control": True,
         "accounts": [
             {"label": "Work", "provider": "claude", "active": False, "enabled": True}
         ],
@@ -63,3 +65,31 @@ backend_ref = "private-backend-reference"
         "accessibility": False,
     }
     assert state.read_bytes() == before
+
+
+def test_menu_pause_and_resume_preserve_recovery_state(tmp_path):
+    from ai_sub_switch.menu_status import set_menu_pause
+
+    state = tmp_path / "state.sqlite3"
+    with Queue(state) as queue:
+        queue.set("active", "existing-account")
+    set_menu_pause(state, True)
+    with Queue(state) as queue:
+        assert queue.get("paused") == "1"
+    set_menu_pause(state, False)
+    with Queue(state) as queue:
+        assert queue.get("paused") == "0"
+        assert queue.get("active") == "existing-account"
+
+
+def test_menu_control_never_creates_a_new_state_database(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from ai_sub_switch.menu_status import set_menu_pause
+
+    path = tmp_path / "missing.sqlite3"
+    with pytest.raises(sqlite3.OperationalError):
+        set_menu_pause(path, True)
+    assert not path.exists()

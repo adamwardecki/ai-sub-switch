@@ -1,4 +1,4 @@
-"""Small, read-only status snapshot for the native menu."""
+"""Status and recovery controls for the native menu."""
 
 import json
 import sqlite3
@@ -15,7 +15,8 @@ def menu_status(config_path: Path, state_path: Path) -> dict:
     accessibility = None
     pending = attention = 0
     recovery = "stopped" if config else "unconfigured"
-    if state_path.exists():
+    has_state = state_path.exists()
+    if has_state:
         with closing(
             sqlite3.connect(
                 state_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2
@@ -61,6 +62,7 @@ def menu_status(config_path: Path, state_path: Path) -> dict:
 
     return {
         "version": 1,
+        "can_control": has_state and bool(config and config.accounts),
         "accounts": [
             {
                 "label": account.label[:100],
@@ -77,3 +79,19 @@ def menu_status(config_path: Path, state_path: Path) -> dict:
         "attention": attention,
         "accessibility": accessibility,
     }
+
+
+def set_menu_pause(state_path: Path, paused: bool) -> None:
+    """Set the same pause flag as the CLI without initializing or rewriting the queue."""
+    with (
+        closing(
+            sqlite3.connect(
+                state_path.resolve().as_uri() + "?mode=rw", uri=True, timeout=2
+            )
+        ) as database,
+        database,
+    ):
+        database.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('paused', ?)",
+            ("1" if paused else "0",),
+        )

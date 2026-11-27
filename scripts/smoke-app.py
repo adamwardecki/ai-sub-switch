@@ -110,9 +110,17 @@ def smoke(app: Path, architecture: str) -> None:
             assert menu["version"] == 1
             assert menu["recovery"] == "unconfigured"
             assert menu["accounts"] == []
+            assert menu["can_control"] is False
             assert not (
                 test_home / "Library/Application Support/ai-sub-switch"
             ).exists()
+            invoke("cli", "init")
+            invoke("cli", "status", "--json")
+            assert json.loads(invoke("menu-status"))["can_control"] is True
+            assert json.loads(invoke("menu-pause"))["recovery"] == "paused"
+            assert json.loads(invoke("cli", "status", "--json"))["paused"] is True
+            assert json.loads(invoke("menu-resume"))["recovery"] == "stopped"
+            assert json.loads(invoke("cli", "status", "--json"))["paused"] is False
             assert json.loads(invoke("probe"))["local_identity_present"] is False
             identity = {
                 "email": "fixture@example.invalid",

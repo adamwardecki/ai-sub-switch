@@ -47,7 +47,18 @@ private struct Snapshot: Decodable, Sendable {
         let enabled: Bool
     }
 
+    enum Command: String, Sendable {
+        case status = "menu-status"
+        case pause = "menu-pause"
+        case resume = "menu-resume"
+    }
+
     let version: Int
+    let canControl: Bool
+    private enum CodingKeys: String, CodingKey {
+        case version, accounts, recovery, pending, attention, accessibility
+        case canControl = "can_control"
+    }
     let accounts: [Account]
     let recovery: String
     let pending: Int
@@ -66,10 +77,10 @@ private struct Snapshot: Decodable, Sendable {
         }
     }
 
-    static func read() throws -> Self {
+    static func request(_ action: Command) throws -> Self {
         let command = Process()
         command.executableURL = engineURL
-        command.arguments = ["menu-status"]
+        command.arguments = [action.rawValue]
         command.environment = [
             "HOME": NSHomeDirectory(),
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
@@ -118,7 +129,7 @@ struct SwitcherApp: App {
 private struct SwitcherMenu: View {
     @State private var snapshot: Snapshot?
     @State private var loading = false
-    @State private var failed = false
+    @State private var errorMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -135,9 +146,10 @@ private struct SwitcherMenu: View {
                 .disabled(loading)
             }
             Divider()
-            if failed {
-                Text("Couldn’t read local status. Try refreshing.")
-            } else if let snapshot {
+            if let errorMessage {
+                Text(errorMessage).foregroundStyle(.secondary)
+            }
+            if let snapshot {
                 Text(snapshot.status).font(.subheadline.bold())
                 if snapshot.accessibility == false {
                     Text("The recovery helper needs Accessibility permission.")
@@ -164,10 +176,17 @@ private struct SwitcherMenu: View {
                     }
                     .frame(maxHeight: 160)
                 }
-            } else {
+            } else if loading {
                 Text("Reading local status…").foregroundStyle(.secondary)
             }
             Divider()
+            if let snapshot, snapshot.canControl {
+                let paused = snapshot.recovery == "paused"
+                Button(paused ? "Resume Recovery" : "Pause Recovery") {
+                    Task { await refresh(paused ? .resume : .pause) }
+                }
+                .disabled(loading || errorMessage != nil)
+            }
             Button("Quit AI Subscription Switcher") {
                 NSApplication.shared.terminate(nil)
             }
@@ -179,15 +198,17 @@ private struct SwitcherMenu: View {
     }
 
     @MainActor
-    private func refresh() async {
+    private func refresh(_ action: Snapshot.Command = .status) async {
         guard !loading else { return }
         loading = true
         defer { loading = false }
         do {
-            snapshot = try await Task.detached { try Snapshot.read() }.value
-            failed = false
+            snapshot = try await Task.detached { try Snapshot.request(action) }.value
+            errorMessage = nil
         } catch {
-            failed = true
+            errorMessage = action == .status
+                ? "Couldn’t read local status. Try refreshing."
+                : "Couldn’t confirm the recovery change. Refresh to check."
         }
     }
 }

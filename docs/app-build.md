@@ -5,7 +5,7 @@ engine and signed Swift helper under `Contents/Helpers`. On macOS 26.3 arm64,
 both an ad-hoc build and an Apple Development certificate build launched the
 frozen engine and helper from a copied, read-only app. The menu reads
 configured accounts and recovery status from the bundled engine. Enrollment
-and recovery controls follow in later tasks. The command-line probes remain
+and account switching follow in later tasks. The command-line probes remain
 available for packaging checks.
 
 ## Build and exercise the bundle
@@ -38,7 +38,8 @@ trust without starting the socket server or prompting for permission.
 Open the app with Finder or `open ".context/app-packaging/Switcher Probe.app"`.
 Click the swap icon in the macOS menu bar to view configured accounts,
 the last monitor status, and pending recovery counts. The menu refreshes on
-open and has a manual refresh button. Quit closes the menu app. Any existing
+open and has a manual refresh button. Pause and Resume update the existing
+monitor’s pause preference. Quit closes the menu app. Any existing
 monitor service continues running independently.
 
 ## Working layout and open checks
