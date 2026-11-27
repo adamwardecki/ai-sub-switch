@@ -1,11 +1,12 @@
 # Frozen macOS bundle feasibility
 
-The build targets macOS 15 and creates an architecture-specific feasibility
-host with a nested Python engine and signed Swift helper under
-`Contents/Helpers`. On macOS 26.3 arm64, both an ad-hoc build and an Apple
-Development certificate build launched the frozen engine and helper from a
-copied, read-only app. This host is a command-line probe for maintainers.
-The product app and its installation flow follow in later tasks.
+The build targets macOS 15 and creates a menu bar app with a nested Python
+engine and signed Swift helper under `Contents/Helpers`. On macOS 26.3 arm64,
+both an ad-hoc build and an Apple Development certificate build launched the
+frozen engine and helper from a copied, read-only app. The menu reads
+configured accounts and recovery status from the bundled engine. Enrollment
+and recovery controls follow in later tasks. The command-line probes remain
+available for packaging checks.
 
 ## Build and exercise the bundle
 
@@ -33,6 +34,12 @@ PATH from a temporary directory. It checks CLI help, config initialization
 / validation, JSON status, the bundled backend, synthetic identity metadata,
 packaged TLS roots and helper startup. The helper probe reports current TCC
 trust without starting the socket server or prompting for permission.
+
+Open the app with Finder or `open ".context/app-packaging/Switcher Probe.app"`.
+Click the swap icon in the macOS menu bar to view configured accounts,
+the last monitor status, and pending recovery counts. The menu refreshes on
+open and has a manual refresh button. Quit closes the menu app. Any existing
+monitor service continues running independently.
 
 ## Working layout and open checks
 

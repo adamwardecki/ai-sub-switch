@@ -106,6 +106,13 @@ def smoke(app: Path, architecture: str) -> None:
             listing = json.loads(invoke("backend", "claude", "list", "--json"))
             assert listing["schemaVersion"] == 1
             assert listing["accounts"] == []
+            menu = json.loads(invoke("menu-status"))
+            assert menu["version"] == 1
+            assert menu["recovery"] == "unconfigured"
+            assert menu["accounts"] == []
+            assert not (
+                test_home / "Library/Application Support/ai-sub-switch"
+            ).exists()
             assert json.loads(invoke("probe"))["local_identity_present"] is False
             identity = {
                 "email": "fixture@example.invalid",

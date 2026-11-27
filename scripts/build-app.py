@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an isolated macOS bundle for runtime and signing feasibility."""
+"""Build the macOS menu bar app with its embedded runtime."""
 
 import argparse
 import json
@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = "Contents/Helpers/Engine.app"
 HELPER = "Contents/Helpers/AI Subscription Switcher Helper.app"
-HOST = "Contents/MacOS/BundleProbe"
+HOST = "Contents/MacOS/SwitcherApp"
 
 
 def run(*args: str, **kwargs) -> None:
@@ -91,9 +91,10 @@ def build(args: argparse.Namespace) -> None:
             "/usr/bin/xcrun",
             "swiftc",
             "-O",
+            "-parse-as-library",
             "-target",
             f"{args.arch}-apple-macosx15.0",
-            str(ROOT / "packaging/BundleProbe.swift"),
+            str(ROOT / "native/app/Sources/SwitcherApp.swift"),
             "-o",
             str(app / HOST),
         )
@@ -102,7 +103,7 @@ def build(args: argparse.Namespace) -> None:
                 {
                     "CFBundleIdentifier": "com.ai-sub-switch.app",
                     "CFBundleName": "AI Subscription Switcher",
-                    "CFBundleExecutable": "BundleProbe",
+                    "CFBundleExecutable": "SwitcherApp",
                     "CFBundlePackageType": "APPL",
                     "CFBundleShortVersionString": args.version,
                     "CFBundleVersion": args.build,
