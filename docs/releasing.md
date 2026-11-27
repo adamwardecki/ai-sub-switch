@@ -24,3 +24,31 @@ package URLs if the public repository differs from the current origin.
 The CI workflow builds and uploads artifacts to its own run. It does not publish
 to PyPI or GitHub Releases. Package checks use synthetic data and need no
 Conductor, Claude, Codex or Accessibility permissions.
+
+
+## macOS app release candidate
+
+The `Prepare notarized macOS artifacts` workflow needs one macOS runner per
+architecture bearing the `aisub-release` label in the protected
+`macos-release` environment. Provision those runners with the authorized
+Developer ID certificate, a `notarytool` Keychain profile and the Sparkle
+EdDSA signing key. Keep release runners isolated from PR workflows and
+back up the signing key offline. Configure the workflow variables for the
+Team ID, signing identity, Keychain profile/account, public key, HTTPS
+download prefix and the two feed URLs. Feed paths must end in
+`appcast-arm64.xml` and `appcast-x86_64.xml`.
+
+The builder pins the Sparkle 2.10.1 archive by checksum. An updater-enabled
+build requires the archive path, destination architecture feed and public
+key at build time. The update gate refuses an update check while recovery
+owns the shared lock or has an unconfirmed submission. Stop recovery in
+Settings before running an update rehearsal. The build verifies signed feeds
+and update archives before extraction.
+[Sparkle signing and key rotation](https://sparkle-project.org/documentation/)
+
+Use `scripts/verify-app.py --production` for the Developer ID and runtime
+checks. `scripts/build-release.py` then notarizes and staples the app and
+DMG, generates a signed appcast, and emits checksums for review. The workflow
+uploads candidate artifacts for review. Publish the immutable DMGs before
+the corresponding feeds, after clean-machine acceptance. Mark Intel
+**beta, live recovery not verified on Intel** until its live tests pass.

@@ -16,6 +16,14 @@ if CommandLine.arguments.dropFirst().elementsEqual(["--probe-access"]) {
     exit(0)
 }
 
+if CommandLine.arguments.dropFirst().elementsEqual(["--owned"]) {
+    DispatchQueue.global(qos: .utility).async {
+        var byte: UInt8 = 0
+        while read(STDIN_FILENO, &byte, 1) > 0 {}
+        exit(0)
+    }
+}
+
 umask(0o077)
 let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ai-sub-switch")
 let socketPath = directory.appendingPathComponent("helper.sock").path

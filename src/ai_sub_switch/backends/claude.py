@@ -228,9 +228,12 @@ class DefaultClaudeBackend:
 
     scope = "claude:default"
 
-    def __init__(self, switcher: Cswap, executable: Path) -> None:
+    def __init__(
+        self, switcher: Cswap, executable: Path, accounts: tuple[Account, ...] = ()
+    ) -> None:
         self.switcher = switcher
         self.executable = executable.absolute()
+        self.accounts = accounts
 
     @staticmethod
     def _check_profile() -> None:
@@ -259,7 +262,8 @@ class DefaultClaudeBackend:
     def active(self, scope_id: str) -> str | None:
         if scope_id != self.scope:
             return None
-        return self.switcher.active(self.enrolled())
+        self._check_profile()
+        return self.switcher.active(self.accounts or self.enrolled())
 
     def fresh_for(self, account: Account) -> timedelta:
         return CLAUDE_FRESHNESS

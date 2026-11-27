@@ -189,12 +189,12 @@ def test_retry_receipt_requires_new_sent_replay_in_same_thread(tmp_path):
     path = tmp_path / "conductor.sqlite"
     with sqlite3.connect(path) as db:
         db.execute(
-            "CREATE TABLE session_events (session_id, session_index, event_type, content, reverted_at)"
+            "CREATE TABLE session_events (session_id, session_index, event_type, content, reverted_at, event_id)"
         )
 
         def add(index, turn, text="original", state="sent", resume="s"):
             db.execute(
-                "INSERT INTO session_events VALUES ('s', ?, 'userMessage', ?, NULL)",
+                "INSERT INTO session_events VALUES ('s', ?, 'userMessage', ?, NULL, ?)",
                 (
                     index,
                     json.dumps(
@@ -205,6 +205,7 @@ def test_retry_receipt_requires_new_sent_replay_in_same_thread(tmp_path):
                             "resume": resume,
                         }
                     ),
+                    f"event-{index}",
                 ),
             )
 

@@ -172,7 +172,11 @@ class Queue:
         )
 
     def record_submission(
-        self, intent: RecoveryIntent, now: datetime, destination: str | None = None
+        self,
+        intent: RecoveryIntent,
+        now: datetime,
+        destination: str | None = None,
+        evidence: str | None = None,
     ) -> bool:
         # The budget check and state transition are one write transaction.
         with self.db:
@@ -181,11 +185,12 @@ class Queue:
                 return False
             return (
                 self.db.execute(
-                    """UPDATE scoped_recovery SET state='submitting',submitted_at=?,prepared_destination=?
+                    """UPDATE scoped_recovery SET state='submitting',submitted_at=?,prepared_destination=?,detail=?
                    WHERE intent_id=? AND recovery_key=? AND origin_key=? AND state='preparing'""",
                     (
                         now.astimezone(UTC).isoformat(),
                         destination,
+                        evidence or "",
                         intent.id,
                         encode_key(intent.key),
                         encode_key(intent.origin_key),
@@ -201,9 +206,10 @@ class Queue:
                 decode_key(key),
                 decode_key(origin),
                 decode_candidate(candidate),
+                detail or None,
             )
-            for key, origin, intent_id, candidate in self.db.execute(
-                """SELECT recovery_key,origin_key,intent_id,candidate FROM scoped_recovery
+            for key, origin, intent_id, candidate, detail in self.db.execute(
+                """SELECT recovery_key,origin_key,intent_id,candidate,detail FROM scoped_recovery
                    WHERE state IN ('preparing','submitting','retrying') AND intent_id IS NOT NULL
                    ORDER BY rowid"""
             )

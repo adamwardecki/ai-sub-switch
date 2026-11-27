@@ -69,6 +69,7 @@ def menu_status(config_path: Path, state_path: Path) -> dict:
         "can_control": has_state and bool(config and config.accounts),
         "accounts": [
             {
+                "id": account.id,
                 "label": account.label[:100],
                 "provider": account.provider,
                 "active": account.id == active,

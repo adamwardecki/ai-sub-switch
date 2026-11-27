@@ -7,11 +7,23 @@ import subprocess
 from pathlib import Path
 from typing import BinaryIO
 
+from .app_supervisor import RuntimeSupervisor, bundled_helper_client, has_uncertain
 from .backends.claude import DefaultClaudeBackend
 from .config import load_config
+from .coordinator import switch_account
+from .enrollment import (
+    EnrollmentUncertain,
+    IdentityChanged,
+    LoginRequired,
+    confirm_enrollment,
+    read_default_identity,
+)
+from .legacy_migration import LegacyMigration
 from .menu_status import menu_status, set_menu_pause
+from .operations import BusyError, OperationGate
 from .providers import Cswap
 from .runtime import runtime_paths
+from .setup import import_accounts
 
 INPUT_LIMIT = 64 * 1024
 OUTPUT_LIMIT = 1024 * 1024
@@ -20,31 +32,117 @@ COMMANDS = frozenset(
         "status",
         "diagnostics",
         "accounts.list",
+        "accounts.import",
+        "accounts.activate",
+        "enrollment.preview",
+        "enrollment.confirm",
         "quota.read",
         "pause",
         "resume",
         "config.validate",
+        "recovery.status",
+        "recovery.authorize",
+        "recovery.start",
+        "recovery.standalone",
+        "recovery.stop",
+        "legacy.inspect",
+        "legacy.migrate",
+        "maintenance.begin",
+        "maintenance.end",
     }
 )
 
 
-def _dispatch(command: str, config: Path, state: Path) -> dict:
+def _claude_backend() -> DefaultClaudeBackend:
+    paths = runtime_paths()
+    if not paths.claude_argv:
+        raise RuntimeError("Account backend unavailable")
+    return DefaultClaudeBackend(
+        Cswap(paths.claude_argv, bundled=paths.bundled), Path(paths.claude_argv[0])
+    )
+
+
+def _dispatch(
+    command: str, args: dict, config: Path, state: Path, supervisor: RuntimeSupervisor
+) -> dict:
+    if command == "maintenance.begin":
+        return {"lease": supervisor.begin_maintenance()}
+    if command == "maintenance.end":
+        supervisor.end_maintenance(args["lease"])
+        return {"released": True}
+    if supervisor.maintenance_token and command not in {
+        "status",
+        "diagnostics",
+        "accounts.list",
+        "recovery.status",
+    }:
+        raise BusyError("An update check owns recovery")
+    if command == "legacy.inspect":
+        return {"jobs": [job.label for job in LegacyMigration(Path.home()).inspect()]}
+    if command == "legacy.migrate":
+        if not supervisor.paths.bundled:
+            raise ValueError("Use the signed native app for migration")
+        bundled_helper_client(supervisor.paths)
+        return {"jobs": list(LegacyMigration(Path.home()).migrate(state.parent))}
+    if command == "recovery.status":
+        return supervisor.status()
+    if command == "recovery.authorize":
+        return {"accessibility": supervisor.authorize()}
+    if command in {"recovery.start", "recovery.standalone"}:
+        supervisor.start(config, standalone=command == "recovery.standalone")
+        return supervisor.status()
+    if command == "recovery.stop":
+        supervisor.stop()
+        return supervisor.status()
+    if command == "enrollment.preview":
+        identity = read_default_identity()
+        return {
+            "email": identity.email,
+            "organization": identity.organization,
+            "fingerprint": identity.fingerprint,
+        }
+    if command in {"accounts.import", "accounts.activate", "enrollment.confirm"}:
+        gate = OperationGate(state.parent / "live.lock", lambda: has_uncertain(state))
+        if command == "accounts.import":
+            with gate.acquire("account import"):
+                accounts = _claude_backend().enrolled()
+                if not accounts:
+                    raise LoginRequired("No Claude accounts enrolled")
+                import_accounts(config, accounts)
+        elif command == "accounts.activate":
+            account = next(
+                (
+                    item
+                    for item in load_config(config).accounts
+                    if item.id == args["account_id"] and item.provider == "claude"
+                ),
+                None,
+            )
+            if account is None:
+                raise ValueError("Unknown account")
+            backend = _claude_backend()
+            switch_account(account, backend.binding(account), {"claude": backend}, gate)
+            return {"activated": account.id}
+        else:
+            confirm_enrollment(
+                config,
+                gate,
+                args["fingerprint"],
+                args["label"],
+                args["acknowledged"],
+                enrolled=lambda: _claude_backend().enrolled(),
+            )
+        return menu_status(config, state)
     if command == "config.validate":
         load_config(config)
         return {"valid": True}
     if command == "quota.read":
         if not config.exists():
             return {"accounts": []}
-        paths = runtime_paths()
-        if not paths.claude_argv:
-            raise RuntimeError("Account backend unavailable")
         accounts = tuple(
             a for a in load_config(config).accounts if a.provider == "claude"
         )
-        backend = DefaultClaudeBackend(
-            Cswap(paths.claude_argv, bundled=paths.bundled), Path(paths.claude_argv[0])
-        )
-        readings = backend.usage_many(accounts)
+        readings = _claude_backend().usage_many(accounts)
         return {
             "accounts": [
                 {
@@ -87,7 +185,32 @@ def _response(id_: str, data: dict | None = None, code: str | None = None) -> di
     }
 
 
-def _handle(frame: bytes, config: Path, state: Path) -> dict:
+def _valid_args(command: str, args: object) -> bool:
+    if not isinstance(args, dict):
+        return False
+    if command == "enrollment.confirm":
+        return (
+            args.keys() == {"fingerprint", "label", "acknowledged"}
+            and isinstance(args["fingerprint"], str)
+            and isinstance(args["label"], str)
+            and args["acknowledged"] is True
+        )
+    if command == "maintenance.end":
+        return args.keys() == {"lease"} and isinstance(args["lease"], str)
+    if command in {"recovery.start", "recovery.standalone", "legacy.migrate"}:
+        return args == {"acknowledged": True} and args["acknowledged"] is True
+    if command == "accounts.activate":
+        return (
+            args.keys() == {"account_id", "acknowledged"}
+            and isinstance(args["account_id"], str)
+            and args["acknowledged"] is True
+        )
+    return not args
+
+
+def _handle(
+    frame: bytes, config: Path, state: Path, supervisor: RuntimeSupervisor
+) -> dict:
     try:
         request = json.loads(frame.decode("utf-8"))
     except (ValueError, RecursionError):
@@ -104,11 +227,21 @@ def _handle(frame: bytes, config: Path, state: Path) -> dict:
         or request["version"] != 1
         or not isinstance(command, str)
         or command not in COMMANDS
-        or request["args"] != {}
+        or not _valid_args(command, request["args"])
     ):
         return _response(id_, code="invalid_request")
     try:
-        return _response(id_, _dispatch(command, config, state))
+        return _response(
+            id_, _dispatch(command, request["args"], config, state, supervisor)
+        )
+    except BusyError:
+        return _response(id_, code="busy")
+    except LoginRequired:
+        return _response(id_, code="login_required")
+    except IdentityChanged:
+        return _response(id_, code="identity_changed")
+    except EnrollmentUncertain:
+        return _response(id_, code="uncertain")
     except (
         OSError,
         ValueError,
@@ -121,20 +254,26 @@ def _handle(frame: bytes, config: Path, state: Path) -> dict:
 
 
 def serve(source: BinaryIO, destination: BinaryIO, config: Path, state: Path) -> None:
-    while frame := source.readline(INPUT_LIMIT + 1):
-        invalid_size = len(frame) > INPUT_LIMIT or not frame.endswith(b"\n")
-        reply = (
-            _response("", code="invalid_request")
-            if invalid_size
-            else _handle(frame, config, state)
-        )
-        payload = json.dumps(reply).encode() + b"\n"
-        if len(payload) > OUTPUT_LIMIT:
-            payload = (
-                json.dumps(_response(reply["id"], code="response_too_large")).encode()
-                + b"\n"
+    supervisor = RuntimeSupervisor(runtime_paths(), state)
+    try:
+        while frame := source.readline(INPUT_LIMIT + 1):
+            invalid_size = len(frame) > INPUT_LIMIT or not frame.endswith(b"\n")
+            reply = (
+                _response("", code="invalid_request")
+                if invalid_size
+                else _handle(frame, config, state, supervisor)
             )
-        destination.write(payload)
-        destination.flush()
-        if invalid_size:
-            break
+            payload = json.dumps(reply).encode() + b"\n"
+            if len(payload) > OUTPUT_LIMIT:
+                payload = (
+                    json.dumps(
+                        _response(reply["id"], code="response_too_large")
+                    ).encode()
+                    + b"\n"
+                )
+            destination.write(payload)
+            destination.flush()
+            if invalid_size:
+                break
+    finally:
+        supervisor.close()

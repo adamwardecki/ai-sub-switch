@@ -7,7 +7,13 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
-from .contracts import Binding, HostAdapter, ProviderBackend, verify_binding
+from .contracts import (
+    Binding,
+    HostAdapter,
+    HostWaiting,
+    ProviderBackend,
+    verify_binding,
+)
 from .desktop import DesktopUnavailable
 from .domain import Account, Config
 from .operations import BusyError, OperationGate
@@ -503,12 +509,13 @@ def tick_hosts(
                             host.instance_id: "Recovery needs confirmation after preparation",
                         }
                     if not queue.record_submission(
-                        intent, now, prepared.destination_session
+                        intent, now, prepared.destination_session, prepared.evidence
                     ):
                         return {
                             **reports,
                             host.instance_id: "Recovery could not record submission intent",
                         }
+                    intent = replace(intent, evidence=prepared.evidence)
                     host.submit(intent, prepared)
                     receipt = host.reconcile(intent)
                     if receipt is None or not queue.reconcile_receipt(intent, receipt):
@@ -517,6 +524,8 @@ def tick_hosts(
                             host.instance_id: "Submission is unconfirmed",
                         }
                     reports[host.instance_id] = "Recovery recorded by host"
+                except HostWaiting as exc:
+                    reports[host.instance_id] = str(exc)
                 except failures:
                     reports[host.instance_id] = "Recovery could not proceed safely"
                     if queue.has_uncertain():

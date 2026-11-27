@@ -57,7 +57,13 @@ backend_ref = "private-backend-reference"
         "version": 1,
         "can_control": True,
         "accounts": [
-            {"label": "Work", "provider": "claude", "active": False, "enabled": True}
+            {
+                "id": "a",
+                "label": "Work",
+                "provider": "claude",
+                "active": False,
+                "enabled": True,
+            }
         ],
         "recovery": "running",
         "pending": 0,

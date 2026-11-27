@@ -78,6 +78,10 @@ def _copy_legacy_queue(
                         submitted_at,
                     ),
                 )
+        database.execute(
+            "INSERT OR IGNORE INTO settings(key,value) SELECT ?,value FROM settings WHERE key='baseline:all'",
+            (f"baseline:{host}",),
+        )
         database.executemany(
             "INSERT INTO settings(key,value) VALUES(?,?)",
             [("migration:v1:host", host), ("migration:v1:config", fingerprint)],

@@ -173,8 +173,10 @@ def install_helper(source):
 
 
 class HelperClient:
-    def __init__(self):
+    def __init__(self, *, app=None, requirement=None):
         self.path = ROOT / "helper.sock"
+        self.app = app or APP
+        self.requirement = requirement
 
     def _verify_peer(self, connection):
         pid = struct.unpack("i", connection.getsockopt(0, 2, 4))[0]  # LOCAL_PEERPID
@@ -185,9 +187,9 @@ class HelperClient:
         if library.proc_pidpath(pid, buffer, len(buffer)) <= 0:
             raise RuntimeError("Cannot identify native helper process")
         executable = Path(os.fsdecode(buffer.value))
-        if executable.resolve() != (APP / "Contents/MacOS" / EXECUTABLE).resolve():
+        if executable.resolve() != (self.app / "Contents/MacOS" / EXECUTABLE).resolve():
             raise RuntimeError("Refusing a response from an unexpected helper process")
-        verify_app(APP, installed_requirement())
+        verify_app(self.app, self.requirement or installed_requirement())
 
     def request(self, **payload):
         request = json.dumps({"version": 1, **payload}).encode() + b"\n"

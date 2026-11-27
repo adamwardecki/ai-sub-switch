@@ -1,21 +1,28 @@
 """Quota probing for the authenticated Codex subscription."""
 
 import json
+import math
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
-from ..domain import Availability
+from ..contracts import Binding, verify_binding
+from ..domain import Account, Availability
 
 
 class Codex:
-    def __init__(self, executable):
+    def __init__(self, executable, *, environment=None):
         self.executable = executable
+        self.environment = environment
 
     def usage(self, account):
+        return self._probe(account)[1]
+
+    def _probe(self, account, *, read_limits=True):
         import selectors
         from time import monotonic
 
-        state, reset = "unknown", None
+        state, reset, email = "unknown", None, None
         with (
             subprocess.Popen(
                 [self.executable, "app-server"],
@@ -23,6 +30,7 @@ class Codex:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 bufsize=0,
+                env=self.environment,
             ) as process,
             selectors.DefaultSelector() as selector,
         ):
@@ -69,7 +77,11 @@ class Codex:
                         )
                         or {}
                     )
-                    if identity.get("type") == "chatgpt":
+                    if identity.get("type") == "chatgpt" and isinstance(
+                        identity.get("email"), str
+                    ):
+                        email = identity["email"].strip().casefold() or None
+                    if read_limits and identity.get("type") == "chatgpt":
                         reply = request("account/rateLimits/read", 3)
                         limits = reply.get("rateLimits") or {}
                         windows = [
@@ -78,7 +90,10 @@ class Codex:
                             if limits.get(key)
                         ]
                         if windows and all(
-                            isinstance(w.get("usedPercent"), (int, float))
+                            isinstance(w, dict)
+                            and type(w.get("usedPercent")) in (int, float)
+                            and math.isfinite(w["usedPercent"])
+                            and 0 <= w["usedPercent"] <= 100
                             for w in windows
                         ):
                             full = [w for w in windows if w["usedPercent"] >= 100]
@@ -102,4 +117,73 @@ class Codex:
                         process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         process.kill()
-        return Availability(account.id, state, reset, datetime.now(UTC), "")
+        return email, Availability(account.id, state, reset, datetime.now(UTC), "")
+
+
+class BoundCodexBackend:
+    """Quota-only access to an explicitly configured subscription and profile."""
+
+    def __init__(self, executable: Path, profile: Path, account: Account) -> None:
+        if (
+            not executable.is_absolute()
+            or not profile.is_absolute()
+            or account.provider != "codex"
+        ):
+            raise ValueError(
+                "Codex requires an explicit absolute executable, profile and account"
+            )
+        self.executable = executable.resolve(strict=True)
+        self.profile = profile.resolve(strict=True)
+        if not self.executable.is_file() or not self.profile.is_dir():
+            raise ValueError("Codex executable or profile is unavailable")
+        self.account = account
+        self.runtime = Codex(
+            str(self.executable),
+            environment={
+                "CODEX_HOME": str(self.profile),
+                "HOME": str(Path.home()),
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                "LC_ALL": "en_US.UTF-8",
+            },
+        )
+
+    def binding(self) -> Binding:
+        return Binding(
+            "codex",
+            self.account.id,
+            f"codex:{self.profile}",
+            self.executable,
+            str(self.profile),
+            datetime.now(UTC),
+        )
+
+    def active(self, scope_id: str) -> str | None:
+        if scope_id != self.binding().scope_id:
+            return None
+        email, _ = self.runtime._probe(self.account, read_limits=False)
+        return (
+            self.account.id
+            if email and email == self.account.backend_ref.casefold()
+            else None
+        )
+
+    def enrolled(self) -> tuple[Account, ...]:
+        return (self.account,) if self.active(self.binding().scope_id) else ()
+
+    def fresh_for(self, account: Account) -> timedelta:
+        return timedelta(seconds=60)
+
+    def can_activate(self, account: Account) -> bool:
+        return False
+
+    def activate(self, account: Account, binding: Binding) -> None:
+        raise ValueError("Codex account activation is not supported")
+
+    def usage(self, account: Account, binding: Binding) -> Availability:
+        if account == self.account and verify_binding(self.binding(), binding):
+            email, availability = self.runtime._probe(account)
+            if email and email == self.account.backend_ref.casefold():
+                return availability
+        return Availability(
+            account.id, "unknown", None, datetime.now(UTC), "Unverified Codex login"
+        )

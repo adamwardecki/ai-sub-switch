@@ -6,11 +6,14 @@ import sqlite3
 import ssl
 import sys
 from importlib.metadata import version
+from pathlib import Path
 
 import certifi
 from claude_swap.cli import main as cswap_main
 
 from ai_sub_switch.app_api import serve
+from ai_sub_switch.app_monitor import monitor
+from ai_sub_switch.app_supervisor import watch_parent_pipe
 from ai_sub_switch.cli import DEFAULT_CONFIG, ROOT
 from ai_sub_switch.cli import main as switcher_main
 from ai_sub_switch.menu_status import menu_status, set_menu_pause
@@ -26,6 +29,11 @@ def main() -> int | None:
         del sys.argv[1:3]
         return cswap_main()
     args = sys.argv[1:]
+    if len(args) == 3 and args[0] in {"app-monitor", "app-monitor-standalone"}:
+        watch_parent_pipe()
+        return monitor(
+            Path(args[1]), Path(args[2]), standalone=args[0].endswith("-standalone")
+        )
     if args == ["app-server"]:
         serve(
             sys.stdin.buffer, sys.stdout.buffer, DEFAULT_CONFIG, ROOT / "state.sqlite3"

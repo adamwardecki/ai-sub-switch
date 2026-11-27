@@ -4,9 +4,9 @@ The build targets macOS 15 and creates a menu bar app with a nested Python
 engine and signed Swift helper under `Contents/Helpers`. On macOS 26.3 arm64,
 both an ad-hoc build and an Apple Development certificate build launched the
 frozen engine and helper from a copied, read-only app. The menu reads
-configured accounts and recovery status from the bundled engine. Enrollment
-and account switching follow in later tasks. The command-line probes remain
-available for packaging checks.
+configured accounts and recovery status from the bundled engine. Settings supports reviewing the current Claude login, importing accounts,
+and switching a configured login when the recovery monitor is stopped.
+The command-line probes remain available for packaging checks.
 
 ## Build and exercise the bundle
 
@@ -62,3 +62,17 @@ monitor service continues running independently.
 - Both CI smoke jobs are configured. The Intel job has yet to run. The
   Developer ID notarization, downloaded-copy check and clean-machine TCC and
   Keychain checks remain open.
+
+
+The app can start the embedded recovery monitor and Accessibility helper
+from a certificate-signed build. In Settings, acknowledge the default
+Claude profile. If the recognized legacy LaunchAgents are present, move
+them first. Migration retains their definitions under
+`~/Library/Application Support/ai-sub-switch/legacy-service-backup`.
+Grant Accessibility and start recovery in the app. The app-owned monitor
+uses the scoped queue and the native same-chat Conductor retry adapter.
+
+The development build uses ad-hoc signing for its packaging smoke test.
+Use an Apple Development certificate for local recovery testing. TCC
+attribution can differ on a clean installation. Test it before relying on
+app-owned native recovery.

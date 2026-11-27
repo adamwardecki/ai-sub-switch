@@ -54,6 +54,7 @@ class HostStatus:
 class PreparedAction:
     intent_id: str
     destination_session: str | None
+    evidence: str | None = None
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,11 @@ class RecoveryIntent:
     key: RecoveryKey
     origin_key: RecoveryKey
     candidate: Candidate
+    evidence: str | None = None
+
+
+class HostWaiting(RuntimeError):
+    pass
 
 
 class ProviderBackend(Protocol):

@@ -170,33 +170,44 @@ class Conductor:
             ).fetchone()[0]
 
     def retry_receipt(self, session, source_turn, cursor):
+        return self.retry_event(session, source_turn, cursor) is not None
+
+    def retry_event(self, session, source_turn, cursor):
         with self._connect() as db:
             rows = db.execute(
                 """
-                SELECT session_index,content FROM session_events
+                SELECT session_index,content,event_id FROM session_events
                 WHERE session_id=? AND event_type='userMessage' AND reverted_at IS NULL
                 ORDER BY session_index
                 """,
                 (session,),
             ).fetchall()
-        events = [(index, json.loads(payload)) for index, payload in rows]
+        events = [
+            (index, json.loads(payload), event_id) for index, payload, event_id in rows
+        ]
         original = next(
             (
                 event.get("message")
-                for index, event in reversed(events)
+                for index, event, _ in reversed(events)
                 if index <= cursor
                 and event.get("turnId") == source_turn
                 and event.get("state") == "sent"
             ),
             None,
         )
-        return isinstance(original, str) and any(
-            index > cursor
-            and event.get("message") == original
-            and event.get("turnId") not in (None, source_turn)
-            and event.get("resume") == session
-            and event.get("state") == "sent"
-            for index, event in events
+        if not isinstance(original, str):
+            return None
+        return next(
+            (
+                event_id
+                for index, event, event_id in events
+                if index > cursor
+                and event.get("message") == original
+                and event.get("turnId") not in (None, source_turn)
+                and event.get("resume") == session
+                and event.get("state") == "sent"
+            ),
+            None,
         )
 
     def receipt(self, session, marker, source_session):
