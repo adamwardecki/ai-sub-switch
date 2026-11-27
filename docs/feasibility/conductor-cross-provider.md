@@ -1,6 +1,6 @@
 # Conductor cross-provider handoff feasibility
 
-Status as of November 27, 2026: **live handoff and destination identity remain open**.
+Status as of November 27, 2026: **live manual handoff verified on Conductor 0.100.0**. Automatic submission, credential binding and crash recovery remain open.
 
 The installed Conductor is 0.100.0. Read-only inspection found two ordinary
 Claude chats with a current subscription rejection and no disposable chat with
@@ -59,3 +59,34 @@ To complete the gate on a disposable chat:
 4. Check reconciliation with no local acknowledgment after creation and
    after Send. If there is no proof either way, preserve the intent and
    require attention without replay.
+
+
+## Verified manual handoff on 0.100.0
+
+On November 27, the user authorized trying Codex on a blocked Claude chat.
+The source was still quota-blocked immediately before submission. The
+following native sequence worked:
+
+1. Open **Change agent** in the blocked Claude chat. Search for **GPT-6.2
+   Sol** and select the result labeled **Codex**.
+2. Conductor opens a new chat in the same workspace. Verify the destination
+   is GPT-6.2 Sol at the selected effort and that its composer is empty.
+3. Under **Add chat transcripts**, choose the source chat. Verify that the
+   composer shows its transcript attachment before adding the continuation.
+4. Ask Codex to read the attached transcript and continue the unfinished
+   request. Include a unique handoff marker, then submit exactly once.
+
+The destination matched the source workspace and had agent type `codex`
+and model `gpt-6.2-sol`. Conductor recorded one non-cancelled sent user
+message containing the marker and the native
+`session-transcript-<source-session-id>.md` reference. The destination
+entered `working`. The `created_by_session_id` and `created_by_turn_id`
+columns stayed null, even after submission. Persist the destination chat
+ID, source turn and marker before Send, then reconcile against that exact
+destination and receipt. Neither a draft nor a matching title establishes
+submission.
+
+This establishes the native UI route and the persisted shape of a successful
+handoff. The intervention used the installed app directly. It did not
+exercise the switcher's own submission, verify the credential profile
+against an independently authenticated probe, or inject a crash.
