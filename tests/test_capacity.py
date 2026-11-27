@@ -18,7 +18,7 @@ def capacity(monkeypatch, age, pct=0):
         "usage": {"fiveHour": {"pct": pct}, "sevenDay": {"pct": 44}},
     }
     monkeypatch.setattr(
-        "ai_sub_switch.providers.subprocess.run",
+        "ai_sub_switch.backends.claude.subprocess.run",
         lambda *a, **kw: SimpleNamespace(
             returncode=0, stdout=json.dumps({"schemaVersion": 1, "accounts": [row]})
         ),

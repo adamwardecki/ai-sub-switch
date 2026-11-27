@@ -70,7 +70,7 @@ def test_enrolled_accounts_exclude_api_keys_and_use_stable_identity(monkeypatch)
         {"email": "api@example.test", "number": 2, "usageStatus": "api_key"},
     ]
     monkeypatch.setattr(
-        "ai_sub_switch.providers.subprocess.run",
+        "ai_sub_switch.backends.claude.subprocess.run",
         lambda *a, **kw: SimpleNamespace(
             returncode=0, stdout=json.dumps({"schemaVersion": 1, "accounts": rows})
         ),
@@ -152,7 +152,7 @@ def test_same_email_organizations_remain_distinct(monkeypatch, tmp_path):
         for i, org in enumerate(("org-a", "org-b"), 1)
     ]
     monkeypatch.setattr(
-        "ai_sub_switch.providers.subprocess.run",
+        "ai_sub_switch.backends.claude.subprocess.run",
         lambda *a, **kw: SimpleNamespace(
             returncode=0, stdout=json.dumps({"schemaVersion": 1, "accounts": rows})
         ),
@@ -170,7 +170,7 @@ def test_unmanaged_current_login_is_not_an_enrolled_identity(monkeypatch):
     from types import SimpleNamespace
 
     monkeypatch.setattr(
-        "ai_sub_switch.providers.subprocess.run",
+        "ai_sub_switch.backends.claude.subprocess.run",
         lambda *a, **kw: SimpleNamespace(
             returncode=0,
             stdout=json.dumps(
@@ -202,7 +202,7 @@ def test_activation_resolves_the_exact_organization(monkeypatch):
             payload["active"] = dict(row, managed=True)
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload))
 
-    monkeypatch.setattr("ai_sub_switch.providers.subprocess.run", run)
+    monkeypatch.setattr("ai_sub_switch.backends.claude.subprocess.run", run)
     Cswap("/bundled/cswap").activate(account, (account,))
     assert commands[1] == ["/bundled/cswap", "switch", "2", "--json"]
 

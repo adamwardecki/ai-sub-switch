@@ -21,7 +21,7 @@ def local_login(tmp_path, monkeypatch):
     def no_command(*args, **kwargs):
         raise subprocess.TimeoutExpired("cswap status", 30)
 
-    monkeypatch.setattr("ai_sub_switch.providers.subprocess.run", no_command)
+    monkeypatch.setattr("ai_sub_switch.backends.claude.subprocess.run", no_command)
     config.write_text(
         json.dumps(
             {

@@ -34,6 +34,14 @@ class Availability:
 
 
 @dataclass(frozen=True)
+class RecoveryKey:
+    host_instance: str
+    workspace_id: str
+    session_id: str
+    turn_id: str
+
+
+@dataclass(frozen=True)
 class BlockedTurn:
     workspace_id: str
     session_id: str
@@ -43,6 +51,8 @@ class BlockedTurn:
     source: ModelChoice
     observed_at: datetime
     resets_at: datetime | None
+    host_instance: str = "conductor"
+    origin_key: RecoveryKey | None = None
 
 
 @dataclass(frozen=True)
