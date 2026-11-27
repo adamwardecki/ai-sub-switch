@@ -1,5 +1,4 @@
 import argparse
-import fcntl
 import json
 import logging
 import os
@@ -7,6 +6,7 @@ import plistlib
 import sqlite3
 import subprocess
 import sys
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
@@ -17,8 +17,10 @@ from uuid import UUID
 from .config import ConfigError, init_config, load_config
 from .coordinator import UnlockCycle, reconcile, tick, tick_all
 from .desktop import Desktop, Handoff
+from .operations import BusyError, OperationGate
 from .providers import Codex, Cswap, resolve_cswap
 from .recovery import Conductor, Queue
+from .runtime import runtime_paths
 
 HOME = Path.home()
 ROOT = HOME / "Library/Application Support/ai-sub-switch"
@@ -31,7 +33,12 @@ def parser():
     root = argparse.ArgumentParser(prog="aisub")
     root.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     root.add_argument("--state", type=Path, default=ROOT / "state.sqlite3")
-    root.add_argument("--cswap", default=resolve_cswap())
+    backend = (
+        runtime_paths().claude_argv
+        if getattr(sys, "frozen", False)
+        else resolve_cswap()
+    )
+    root.add_argument("--cswap", default=backend)
     root.add_argument("--codex", default=str(DEFAULT_CODEX))
     root.add_argument("--log-file", type=Path)
     actions = root.add_subparsers(dest="command", required=True)
@@ -117,9 +124,7 @@ def service_manager(args):
     from .service import ServiceManager
 
     command = [
-        str(Path(sys.executable).absolute()),
-        "-m",
-        "ai_sub_switch.cli",
+        *runtime_paths().engine_argv,
         "--config",
         str(args.config.resolve()),
         "--state",
@@ -129,7 +134,7 @@ def service_manager(args):
         "--log-file",
         str(ROOT / "agent.log"),
     ]
-    if args.cswap:
+    if isinstance(args.cswap, str) and args.cswap:
         command += ["--cswap", str(Path(args.cswap).absolute())]
     return ServiceManager(command + ["run", "--live"])
 
@@ -202,22 +207,14 @@ def run(args, config, queue, desktop):
     leases = [args.state.with_suffix(".lock")]
     if args.live:
         leases.insert(0, ROOT / "live.lock")
-    descriptors = []
-    try:
-        for lease in dict.fromkeys(leases):
-            fd = os.open(lease, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            descriptors.append(fd)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                report_message(
-                    args, "Another recovery runner owns this state", error=True
-                )
-                return 4
+    with ExitStack() as occupancy:
+        try:
+            for lease in dict.fromkeys(leases):
+                occupancy.enter_context(OperationGate(lease).acquire("recovery runner"))
+        except BusyError:
+            report_message(args, "Another recovery runner owns this state", error=True)
+            return 4
         return watch(args, config, queue, desktop, session)
-    finally:
-        for fd in descriptors:
-            os.close(fd)
 
 
 def watch(args, config, queue, desktop, session):
@@ -238,7 +235,7 @@ def watch(args, config, queue, desktop, session):
             mappings=(),
         )
     observer = Conductor(config.conductor_db)
-    provider = Cswap(args.cswap)
+    provider = Cswap(args.cswap, bundled=bool(getattr(sys, "frozen", False)))
     codex = Codex(args.codex)
     handoff = Handoff(desktop)
     if args.unlock_test:
@@ -337,7 +334,6 @@ def observation_baseline(queue, session, include_current):
 def watch_unlock_test(
     args, config, queue, desktop, session, since, observer, provider, handoff
 ):
-    from dataclasses import replace
     from time import monotonic
 
     if not args.live or not args.include_current or args.once:
@@ -510,7 +506,7 @@ def setup_accounts(args):
 
     if not args.cswap:
         raise RuntimeError("Account backend is missing; reinstall ai-sub-switch")
-    provider = Cswap(args.cswap)
+    provider = Cswap(args.cswap, bundled=bool(getattr(sys, "frozen", False)))
     if args.command == "accounts" and args.action == "add":
         # Enrollment captures the current normal Claude login. Suspend recovery
         # while metadata is imported and leave existing pause preference intact.
@@ -630,6 +626,20 @@ def print_background_accessibility(monitor):
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if getattr(sys, "frozen", False):
+            if not isinstance(args.cswap, tuple):
+                raise ValueError("The app uses its embedded Claude backend")
+            if args.command in {
+                "helper",
+                "service",
+                "setup",
+                "launch-agent",
+                "test-handoff",
+                "run",
+            }:
+                raise ValueError(
+                    "Use the source CLI to manage the legacy recovery service"
+                )
         configure_logging(args.log_file)
         if args.command == "helper":
             from .native_helper import APP as HELPER_APP

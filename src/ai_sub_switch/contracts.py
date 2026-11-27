@@ -74,6 +74,8 @@ class ProviderBackend(Protocol):
 
 
 class HostAdapter(Protocol):
+    instance_id: str
+
     def detect(self) -> HostStatus: ...
     def observe(self, since: datetime) -> tuple[BlockedTurn, ...]: ...
     def binding(self, account: Account) -> Binding | None: ...
@@ -84,3 +86,13 @@ class HostAdapter(Protocol):
     def prepare(self, intent: RecoveryIntent) -> PreparedAction: ...
     def submit(self, intent: RecoveryIntent, prepared: PreparedAction) -> None: ...
     def reconcile(self, intent: RecoveryIntent) -> Receipt | None: ...
+
+
+def verify_binding(expected: Binding, observed: Binding) -> bool:
+    return (
+        expected.provider == observed.provider
+        and expected.account_id == observed.account_id
+        and expected.scope_id == observed.scope_id
+        and expected.profile == observed.profile
+        and expected.executable.resolve() == observed.executable.resolve()
+    )

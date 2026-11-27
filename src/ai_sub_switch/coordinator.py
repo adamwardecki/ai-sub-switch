@@ -1,13 +1,18 @@
 import sqlite3
 import subprocess
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
+from .contracts import Binding, HostAdapter, ProviderBackend, verify_binding
 from .desktop import DesktopUnavailable
-from .rules import select_target
+from .domain import Account, Config
+from .operations import BusyError, OperationGate
+from .queue import Queue, recovery_key
+from .rules import eligible_candidates, select_recovery, select_target
 
 
 class UnlockCycle:
@@ -346,3 +351,176 @@ def tick_all(
         ) as exc:
             reports[session] = f"Recovery needs attention: {exc}"
     return {"observed_chats": len(sessions), "reports": reports}
+
+
+def _activate_bound(
+    account: Account, binding: Binding, backend: ProviderBackend
+) -> None:
+    active = backend.active(binding.scope_id)
+    if active == account.id:
+        return
+    if active is None or not backend.can_activate(account):
+        raise RuntimeError("Provider login cannot be verified or activated")
+    backend.activate(account, binding)
+    if backend.active(binding.scope_id) != account.id:
+        raise RuntimeError("Provider did not confirm the selected account")
+
+
+def switch_account(
+    account: Account,
+    binding: Binding,
+    providers: Mapping[str, ProviderBackend],
+    gate: OperationGate,
+) -> None:
+    if not account.enabled or (binding.provider, binding.account_id) != (
+        account.provider,
+        account.id,
+    ):
+        raise ValueError("Account is disabled or binding does not match")
+    backend = providers.get(account.provider)
+    if backend is None:
+        raise ValueError("Provider is not available")
+    with gate.acquire("account activation"):
+        if gate.has_uncertain is not None and gate.has_uncertain():
+            raise BusyError("Recovery has an uncertain submission")
+        _activate_bound(account, binding, backend)
+
+
+def tick_hosts(
+    hosts: Sequence[HostAdapter],
+    providers: Mapping[str, ProviderBackend],
+    config: Config,
+    queue: Queue,
+    gate: OperationGate,
+    now: datetime,
+) -> dict[str, str]:
+    hosts_by_id = {host.instance_id: host for host in hosts}
+    reports: dict[str, str] = {}
+    failures = (
+        RuntimeError,
+        OSError,
+        ValueError,
+        sqlite3.Error,
+        subprocess.SubprocessError,
+    )
+    try:
+        with gate.acquire("host recovery"):
+            for host in hosts:
+                try:
+                    status = host.detect()
+                    if not status.installed or not status.compatible:
+                        reports[host.instance_id] = status.reason
+                        continue
+                    baseline = queue.get(f"baseline:{host.instance_id}")
+                    since = datetime.fromisoformat(baseline) if baseline else now
+                    if baseline is None:
+                        queue.set(f"baseline:{host.instance_id}", now.isoformat())
+                    for turn in host.observe(since):
+                        if turn.host_instance == host.instance_id:
+                            queue.add(turn)
+                except failures:
+                    reports[host.instance_id] = "Could not read host recovery state"
+            for intent in queue.unresolved():
+                host = hosts_by_id.get(intent.key.host_instance)
+                if host is None:
+                    continue
+                try:
+                    receipt = host.reconcile(intent)
+                    if receipt is not None and queue.reconcile_receipt(intent, receipt):
+                        reports[host.instance_id] = "Recovery recorded by host"
+                except failures:
+                    reports[host.instance_id] = "Could not verify recovery receipt"
+            if queue.has_uncertain():
+                reports["recovery"] = "A previous recovery needs confirmation"
+                return reports
+            if queue.get("paused") == "1":
+                reports["recovery"] = "Recovery paused"
+                return reports
+            for turn in queue.pending():
+                host = hosts_by_id.get(turn.host_instance)
+                if host is None or host.instance_id in reports:
+                    continue
+                if not queue.can_submit(turn.origin_key or recovery_key(turn), now):
+                    reports[turn.host_instance] = (
+                        "Waiting after repeated recovery attempts"
+                    )
+                    continue
+                try:
+                    if not host.revalidate(turn):
+                        queue.cancel(turn, "The source turn changed")
+                        continue
+                    rejected: dict[str, str] = {}
+                    candidates = eligible_candidates(
+                        turn, config, host, providers, now, rejections=rejected
+                    )
+                    candidate = select_recovery(turn, candidates)
+                    if candidate is None:
+                        reports[host.instance_id] = next(
+                            iter(rejected.values()), "No eligible fallback"
+                        )
+                        continue
+                    binding = candidate.binding
+                    backend = providers[candidate.account.provider]
+                    needs_activation = (
+                        backend.active(binding.scope_id) != candidate.account.id
+                    )
+                    if needs_activation and (
+                        not backend.can_activate(candidate.account)
+                        or any(
+                            other.busy(binding.scope_id) is not False for other in hosts
+                        )
+                    ):
+                        reports[host.instance_id] = (
+                            "Waiting for shared login to be idle"
+                        )
+                        continue
+                    if queue.get("paused") == "1" or not host.revalidate(turn):
+                        continue
+                    intent = queue.create_intent(turn, candidate)
+                    prepared = host.prepare(intent)
+                    if prepared.intent_id != intent.id or not host.revalidate(turn):
+                        reports[host.instance_id] = "Source changed during preparation"
+                        return reports
+                    if needs_activation:
+                        if any(
+                            other.busy(binding.scope_id) is not False for other in hosts
+                        ):
+                            return {
+                                **reports,
+                                host.instance_id: "Shared login became busy",
+                            }
+                        _activate_bound(candidate.account, binding, backend)
+                    observed = host.binding(candidate.account)
+                    if (
+                        observed is None
+                        or not verify_binding(binding, observed)
+                        or backend.active(binding.scope_id) != candidate.account.id
+                        or queue.get("paused") == "1"
+                        or not host.revalidate(turn)
+                    ):
+                        return {
+                            **reports,
+                            host.instance_id: "Recovery needs confirmation after preparation",
+                        }
+                    if not queue.record_submission(
+                        intent, now, prepared.destination_session
+                    ):
+                        return {
+                            **reports,
+                            host.instance_id: "Recovery could not record submission intent",
+                        }
+                    host.submit(intent, prepared)
+                    receipt = host.reconcile(intent)
+                    if receipt is None or not queue.reconcile_receipt(intent, receipt):
+                        return {
+                            **reports,
+                            host.instance_id: "Submission is unconfirmed",
+                        }
+                    reports[host.instance_id] = "Recovery recorded by host"
+                except failures:
+                    reports[host.instance_id] = "Recovery could not proceed safely"
+                    if queue.has_uncertain():
+                        return reports
+    except BusyError:
+        reports["recovery"] = "Another recovery operation is running"
+    return reports

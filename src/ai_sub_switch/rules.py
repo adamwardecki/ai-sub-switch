@@ -1,6 +1,8 @@
 from collections.abc import Mapping
 from datetime import datetime, timedelta
+from subprocess import SubprocessError
 
+from .contracts import Candidate, HostAdapter, ProviderBackend
 from .domain import Account, Availability, BlockedTurn, Config, ModelChoice, Selection
 
 FRESHNESS = timedelta(seconds=60)
@@ -96,3 +98,115 @@ def select_target(
         return Selection("wait", None, None, min(retry_times), "Waiting for capacity")
     reason = "Account sign-in required" if needs_login else "No enabled account"
     return Selection("attention", None, None, None, reason)
+
+
+def _candidate(
+    turn: BlockedTurn,
+    account: Account,
+    config: Config,
+    host: HostAdapter,
+    providers: Mapping[str, ProviderBackend],
+    now: datetime,
+) -> tuple[Candidate | None, str]:
+    backend = providers.get(account.provider)
+    if not account.enabled or backend is None:
+        return None, "Account or provider unavailable"
+    original = account.id == turn.account_id
+    model = turn.source if original else _mapped_model(turn.source, account, config)
+    if model is None or model.provider != account.provider:
+        return None, "No destination model mapping"
+    retry = model == turn.source
+    features = host.capabilities(turn)
+    if not (features.same_chat_retry if retry else features.transcript_handoff):
+        return None, "Host does not support this recovery action"
+    if (
+        model.provider != turn.source.provider
+        and model.provider not in config.handoff_consent
+    ):
+        return None, "Transcript transfer requires consent"
+    if retry and not original and not backend.can_activate(account):
+        return None, "Provider cannot activate this account"
+    binding = host.binding(account)
+    if (
+        binding is None
+        or binding.provider != account.provider
+        or binding.account_id != account.id
+        or not binding.executable.is_absolute()
+        or not binding.scope_id
+        or not binding.profile
+        or binding.verified_at > now
+    ):
+        return None, "Destination login is unverified"
+    candidate = Candidate(
+        account, model, binding, "retry" if retry else "continue_new_chat"
+    )
+    if (
+        not backend.can_activate(account)
+        and backend.active(binding.scope_id) != account.id
+    ):
+        return None, "Destination login is not active"
+    if not host.supports(turn, candidate):
+        return None, "Host does not support the destination model or account"
+    status = backend.usage(account, binding)
+    if (
+        status.account_id != account.id
+        or not timedelta(0) <= now - status.observed_at <= backend.fresh_for(account)
+        or (original and status.observed_at <= turn.observed_at)
+        or status.state == "unknown"
+    ):
+        return None, "Waiting for fresh capacity"
+    if status.state != "ready":
+        return (
+            None,
+            "Account sign-in required"
+            if status.state == "reauth"
+            else "Waiting for capacity",
+        )
+    return candidate, ""
+
+
+def eligible_candidates(
+    turn: BlockedTurn,
+    config: Config,
+    host: HostAdapter,
+    providers: Mapping[str, ProviderBackend],
+    now: datetime,
+    *,
+    rejections: dict[str, str] | None = None,
+) -> tuple[Candidate, ...]:
+    """Filter before ranking so an unsupported destination cannot hide a later fallback."""
+    status = host.detect()
+    accounts = {account.id: account for account in config.accounts}
+    source = accounts.get(turn.account_id) if turn.account_id else None
+    if (
+        not status.installed
+        or not status.compatible
+        or source is None
+        or source.provider != turn.source.provider
+    ):
+        return ()
+    eligible = []
+    for account_id in dict.fromkeys((source.id, *config.order)):
+        account = accounts.get(account_id)
+        if account is None:
+            continue
+        try:
+            result, reason = _candidate(turn, account, config, host, providers, now)
+        except (OSError, ValueError, RuntimeError, SubprocessError):
+            result, reason = None, "Could not verify destination capacity or login"
+        if result is not None:
+            eligible.append(result)
+        elif rejections is not None:
+            rejections[account_id] = reason
+    return tuple(eligible)
+
+
+def select_recovery(
+    turn: BlockedTurn, candidates: tuple[Candidate, ...]
+) -> Candidate | None:
+    if not candidates:
+        return None
+    return next(
+        (item for item in candidates if item.account.id == turn.account_id),
+        candidates[0],
+    )

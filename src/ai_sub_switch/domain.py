@@ -65,11 +65,21 @@ class ModelMapping:
 
 
 @dataclass(frozen=True)
+class AdapterConfig:
+    instance_id: str
+    kind: str
+    database: Path
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
 class Config:
     accounts: tuple[Account, ...]
     order: tuple[str, ...]
     mappings: tuple[ModelMapping, ...]
     conductor_db: Path
+    handoff_consent: frozenset[str] = frozenset()
+    adapters: tuple[AdapterConfig, ...] = ()
 
 
 @dataclass(frozen=True)
