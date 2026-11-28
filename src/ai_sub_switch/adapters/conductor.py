@@ -5,6 +5,7 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 
 from ..contracts import Receipt, RecoveryIntent
 from ..domain import BlockedTurn, ModelChoice
@@ -50,6 +51,23 @@ class Conductor:
         db.execute("PRAGMA query_only=ON")
         db.row_factory = sqlite3.Row
         return closing(db)
+
+    def codex_draft_workspace(self, workspace: str, session: str) -> Path | None:
+        with self._connect() as db:
+            row = db.execute(
+                """
+                SELECT w.workspace_path FROM sessions s
+                JOIN workspaces w ON w.local_id=s.workspace_id
+                WHERE s.id=? AND s.workspace_id=? AND s.agent_type='codex'
+                    AND s.status='idle' AND COALESCE(s.is_hidden,0)=0 AND s.closed_at IS NULL
+                    AND w.state='ready' AND COALESCE(w.hosting_server_url,'') IN ('','/')
+                    AND NOT EXISTS (SELECT 1 FROM session_messages m WHERE m.session_id=s.id)
+                """,
+                (session, workspace),
+            ).fetchone()
+        if row is None or not row[0] or not Path(row[0]).is_absolute():
+            return None
+        return Path(row[0]).resolve(strict=True)
 
     def busy(self):
         with self._connect() as db:

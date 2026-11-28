@@ -117,6 +117,14 @@ def parser():
         action="store_true",
         help="Retry a quota-blocked disposable Claude chat in place",
     )
+    verify = actions.add_parser(
+        "verify-codex-draft",
+        help="Check the configured subscription of an empty Conductor Codex chat",
+    )
+    verify.add_argument("--workspace", type=UUID, required=True)
+    verify.add_argument("--session", type=UUID, required=True)
+    verify.add_argument("--account", required=True)
+    verify.add_argument("--profile", type=Path, required=True)
     return root
 
 
@@ -763,6 +771,31 @@ def main(argv=None):
             if args.same_thread:
                 return test_retry(config, str(args.session), args.state)
             return test_handoff(config, str(args.session))
+        if args.command == "verify-codex-draft":
+            from .adapters.conductor_codex import verify_draft_binding
+
+            config = load_config(args.config)
+            account = next(
+                (item for item in config.accounts if item.id == args.account), None
+            )
+            if account is None or account.provider != "codex" or not account.enabled:
+                raise ValueError(
+                    "Choose an enabled Codex account from the configuration"
+                )
+            binding = verify_draft_binding(
+                Conductor(config.conductor_db),
+                str(args.workspace),
+                str(args.session),
+                account,
+                Path(args.codex),
+                args.profile,
+            )
+            if binding is None:
+                raise RuntimeError(
+                    "Could not verify the configured subscription for this Conductor draft"
+                )
+            print("Codex subscription verified for this Conductor draft.")
+            return 0
         if not args.cswap:
             raise RuntimeError("Pass --cswap with the path to the enrolled switcher")
         config = load_config(args.config)

@@ -1,6 +1,9 @@
 # Conductor cross-provider handoff feasibility
 
-Status as of November 27, 2026: **live manual handoff verified on Conductor 0.100.0**. Automatic submission, credential binding and crash recovery remain open.
+Status as of November 28, 2026: **live manual handoff, destination-specific
+subscription verification and sent receipt reconciliation verified on
+Conductor 0.100.0**. Native automatic submission and live crash injection
+remain open.
 
 The installed Conductor is 0.100.0. Initial read-only inspection found two
 ordinary Claude chats with a current subscription rejection and no disposable
@@ -115,10 +118,52 @@ different settings and environment variables. A process inspection also
 confirmed that a managed Codex process can be correlated to a session and
 workspace, but the observed process already had sent turns. It used
 private stdio for its App Server. There were no idle empty Codex drafts
-available for read-only inspection. The remaining feasibility check is to
-identify the exact destination's effective executable, subscription
-profile and identity before sending its transcript. The installed code
+available for read-only inspection. We still needed to identify the exact
+destination's effective executable, subscription profile and identity
+before sending its transcript. The installed code
 requests a warm launch when a session in a ready local workspace is
-selected and Conductor has focus. That suggests a test on an empty
-destination may expose its launch profile before Send. The Conductor
-adapter advertises same-chat Retry while that check remains open.
+selected and Conductor has focus. That suggested testing the empty
+destination's launch profile before Send.
+
+## Verified destination subscription and synthetic continuation
+
+On November 28, the native model picker opened an idle GPT-6.2 Sol draft at
+High effort in the same local workspace. The draft had zero sent messages.
+Conductor started a dedicated managed Codex 0.169.0 App Server before any
+transcript was sent. Its process metadata matched the exact Conductor
+session ID, workspace ID, and workspace directory. The app and executable
+matched their pinned signing identities. The process used private stdio,
+the expected file-backed CLI profile, and the default OpenAI provider.
+
+The verifier checked the configured executable and profile against this
+launch, ruled out authentication overrides, then performed Codex App
+Server `account/read` with `refreshToken: false` against the same profile.
+The ChatGPT subscription identity matched the intended local profile.
+The verifier checked that the draft, process and account files stayed
+stable across the probe. The actual draft refused a different account
+and a different workspace. Account identifiers were compared in memory
+and omitted from test output.
+
+The test used a new Claude chat with a synthetic prompt and one `READY`
+reply. Following **Change agent → Add chat transcripts** created a new
+Codex destination in the same workspace and attached just this transcript.
+The verifier passed for the exact draft before Send. The test recorded
+the source turn, intent and destination in an isolated switcher queue,
+sent the marked continuation once through Conductor, and reopened the
+queue. The adapter confirmed one matching sent event. Codex opened the
+attached transcript, and a subsequent queue reopen had no unresolved
+intent to replay. The destination runtime was still present afterward
+and had started before that send.
+
+The CLI can repeat the preflight against an empty local draft and an
+enabled Codex account already in the switcher's configuration:
+
+```sh
+aisub --config /path/to/config.toml --codex /path/to/managed/codex \
+  verify-codex-draft --workspace WORKSPACE_ID --session DRAFT_ID \
+  --account ACCOUNT_ID --profile /path/to/codex/profile
+```
+
+This verifies the specific installed Conductor and managed Codex versions
+above. The signed helper's automatic Send, a disposable quota-blocked
+end-to-end run, and crash injection before draft creation remain outstanding.

@@ -11,9 +11,10 @@ from ..domain import Account, Availability
 
 
 class Codex:
-    def __init__(self, executable, *, environment=None):
+    def __init__(self, executable, *, environment=None, cwd=None):
         self.executable = executable
         self.environment = environment
+        self.cwd = cwd
 
     def usage(self, account):
         return self._probe(account)[1]
@@ -31,6 +32,7 @@ class Codex:
                 stderr=subprocess.DEVNULL,
                 bufsize=0,
                 env=self.environment,
+                cwd=self.cwd,
             ) as process,
             selectors.DefaultSelector() as selector,
         ):
@@ -123,7 +125,14 @@ class Codex:
 class BoundCodexBackend:
     """Quota-only access to an explicitly configured subscription and profile."""
 
-    def __init__(self, executable: Path, profile: Path, account: Account) -> None:
+    def __init__(
+        self,
+        executable: Path,
+        profile: Path,
+        account: Account,
+        *,
+        workspace_directory: Path | None = None,
+    ) -> None:
         if (
             not executable.is_absolute()
             or not profile.is_absolute()
@@ -137,14 +146,18 @@ class BoundCodexBackend:
         if not self.executable.is_file() or not self.profile.is_dir():
             raise ValueError("Codex executable or profile is unavailable")
         self.account = account
+        environment = {
+            "CODEX_HOME": str(self.profile),
+            "HOME": str(Path.home()),
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "LC_ALL": "en_US.UTF-8",
+        }
+        if workspace_directory is not None:
+            environment["CODEX_WORKING_DIR"] = str(workspace_directory)
         self.runtime = Codex(
             str(self.executable),
-            environment={
-                "CODEX_HOME": str(self.profile),
-                "HOME": str(Path.home()),
-                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-                "LC_ALL": "en_US.UTF-8",
-            },
+            environment=environment,
+            cwd="/" if workspace_directory is not None else None,
         )
 
     def binding(self) -> Binding:
