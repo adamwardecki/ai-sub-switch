@@ -96,8 +96,7 @@ func retryButton(_ request: Request) throws -> (pid_t, AXUIElement) {
     return (pid, nodes[index].element)
 }
 
-func prepareRetry(_ request: Request) throws {
-    try validate(request)
+func openRecoveryChat(_ request: Request) throws {
     _ = try front()
     var components = URLComponents()
     components.scheme = "conductor"
@@ -108,6 +107,11 @@ func prepareRetry(_ request: Request) throws {
     configuration.activates = false
     // Only the verified, already-running Conductor app may receive this fixed URL.
     NSWorkspace.shared.open([url], withApplicationAt: conductorPath, configuration: configuration)
+}
+
+func prepareRetry(_ request: Request) throws {
+    try validate(request)
+    try openRecoveryChat(request)
     let deadline = Date().addingTimeInterval(6)
     var last: Error = HelperError.refused("Waiting for source chat")
     while Date() < deadline {
@@ -118,26 +122,24 @@ func prepareRetry(_ request: Request) throws {
     throw last
 }
 
-func submitRetry(_ request: Request, ledger: IntentLedger) throws {
-    try validate(request)
-    let (pid, button) = try retryButton(request)
+func checkedClickPoint(_ button: AXUIElement, pid: pid_t) throws -> CGPoint {
     guard let p = attribute(button, kAXPositionAttribute as String),
           let s = attribute(button, kAXSizeAttribute as String),
           CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else {
-        throw HelperError.refused("Retry has no accessible bounds")
+        throw HelperError.refused("Conductor control has no accessible bounds")
     }
     var point = CGPoint.zero
     var size = CGSize.zero
     guard AXValueGetValue(unsafeBitCast(p, to: AXValue.self), .cgPoint, &point),
           AXValueGetValue(unsafeBitCast(s, to: AXValue.self), .cgSize, &size),
           size.width > 0, size.height > 0, size.width < 1000, size.height < 300 else {
-        throw HelperError.refused("Retry has invalid bounds")
+        throw HelperError.refused("Conductor control has invalid bounds")
     }
     let center = CGPoint(x: point.x + size.width / 2, y: point.y + size.height / 2)
     // Hit-test the derived location: never click an overlay or another app.
     var hit: AXUIElement?
     guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(center.x), Float(center.y), &hit) == .success,
-          let hit else { throw HelperError.refused("Cannot verify Retry click location") }
+          let hit else { throw HelperError.refused("Cannot verify Conductor click location") }
     var ancestor: AXUIElement? = hit
     var matches = false
     for _ in 0..<8 {
@@ -145,15 +147,29 @@ func submitRetry(_ request: Request, ledger: IntentLedger) throws {
         if CFEqual(current, button) { matches = true; break }
         ancestor = attribute(current, kAXParentAttribute as String).map { unsafeBitCast($0, to: AXUIElement.self) }
     }
-    guard matches, try front() == pid else { throw HelperError.refused("Retry is obscured or Conductor focus changed") }
-    try validate(request)
-    try ledger.record(request)
-    guard try front() == pid else { throw HelperError.refused("Conductor changed after recording retry intent") }
-    // Fixed left-click at a helper-derived, hit-tested quota Retry button only.
+    guard matches, try front() == pid else { throw HelperError.refused("Conductor control is obscured or focus changed") }
+    return center
+}
+
+func postClick(_ center: CGPoint, pid: pid_t) throws {
+    guard try front() == pid else { throw HelperError.refused("Conductor focus changed") }
     for type in [CGEventType.leftMouseDown, .leftMouseUp] {
         guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: center, mouseButton: .left) else {
-            throw HelperError.refused("Cannot create Retry event; intent retained")
+            throw HelperError.refused("Cannot create Conductor click event")
         }
         event.post(tap: .cghidEventTap)
     }
+}
+
+func clickNode(_ element: AXUIElement, pid: pid_t) throws {
+    try postClick(checkedClickPoint(element, pid: pid), pid: pid)
+}
+
+func submitRetry(_ request: Request, ledger: IntentLedger) throws {
+    try validate(request)
+    let (pid, button) = try retryButton(request)
+    let center = try checkedClickPoint(button, pid: pid)
+    try validate(request)
+    try ledger.record(request)
+    try postClick(center, pid: pid)
 }

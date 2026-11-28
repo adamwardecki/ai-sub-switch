@@ -46,6 +46,27 @@ class DraftLaunch:
     executable: Path
     profile: Path
     workspace_directory: Path
+    conductor_pid: int = 0
+
+
+@dataclass(frozen=True)
+class VerifiedDraft:
+    binding: Binding
+    launch: DraftLaunch
+    files: tuple
+
+    def witness(self) -> dict:
+        return {
+            "conductor": self.launch.conductor_pid,
+            "codex": self.launch.pid,
+            "started": self.launch.started_ns // 10**9,
+            "expires": int(self.binding.verified_at.timestamp()) + 15,
+            "profile": str(self.launch.profile),
+            "files": [
+                [str(value) for value in entry] if entry is not None else None
+                for entry in self.files
+            ],
+        }
 
 
 def _process_table() -> dict[int, tuple[int, str, Path]]:
@@ -120,6 +141,12 @@ def _verify_signature(path: Path, identifier: str, team: str) -> None:
     )
 
 
+def verify_managed_executable(path: Path) -> None:
+    if path != MANAGED_CODEX or path.resolve(strict=True) != path:
+        raise ValueError("Unsupported managed Codex executable")
+    _verify_signature(path, "codex", "2DC432GLL2")
+
+
 def _uses_root_directory(pid: int) -> bool:
     result = subprocess.run(
         ["/usr/sbin/lsof", "-n", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
@@ -147,6 +174,7 @@ def locate_draft(workspace: str, session: str) -> DraftLaunch | None:
         for ancestor in LAUNCH_ANCESTORS:
             if parent not in table or table[parent][2] != ancestor:
                 break
+            ancestor_pid = parent
             parent = table[parent][0]
         else:
             args, env = _launch_arguments(pid)
@@ -173,12 +201,13 @@ def locate_draft(workspace: str, session: str) -> DraftLaunch | None:
                     executable.resolve(strict=True),
                     profile.resolve(strict=True),
                     workdir.resolve(strict=True),
+                    ancestor_pid,
                 )
             )
     if len(candidates) != 1 or not _uses_root_directory(candidates[0].pid):
         return None
     _verify_signature(APP, "com.conductor.app", "27XN666UJ7")
-    _verify_signature(candidates[0].executable, "codex", "2DC432GLL2")
+    verify_managed_executable(candidates[0].executable)
     return candidates[0]
 
 
@@ -236,14 +265,14 @@ def _profile_snapshot(launch: DraftLaunch) -> tuple | None:
     return tuple(snapshot)
 
 
-def verify_draft_binding(
+def verify_draft(
     observer: Conductor,
     workspace: str,
     session: str,
     account: Account,
     executable: Path,
     profile: Path,
-) -> Binding | None:
+) -> VerifiedDraft | None:
     """Resolve the exact idle draft, read its configured profile and recheck it."""
     if not account.enabled or account.provider != "codex" or account.organization_id:
         return None
@@ -278,7 +307,7 @@ def verify_draft_binding(
             or _profile_snapshot(launch) != snapshot
         ):
             return None
-        return backend.binding()
+        return VerifiedDraft(backend.binding(), launch, snapshot)
     except (
         OSError,
         ValueError,
@@ -287,3 +316,15 @@ def verify_draft_binding(
         subprocess.SubprocessError,
     ):
         return None
+
+
+def verify_draft_binding(
+    observer: Conductor,
+    workspace: str,
+    session: str,
+    account: Account,
+    executable: Path,
+    profile: Path,
+) -> Binding | None:
+    draft = verify_draft(observer, workspace, session, account, executable, profile)
+    return draft.binding if draft is not None else None

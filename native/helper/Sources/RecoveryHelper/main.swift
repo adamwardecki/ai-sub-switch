@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Darwin
 import HelperCore
+import Security
 
 // Packaging probe: report the real process's trust without opening its
 // socket, accessing production state, prompting for permission, or clicking.
@@ -44,11 +45,55 @@ func response(_ request: Request, ledger: IntentLedger) throws -> [String: Any] 
         let verified = app.map { (try? verifyConductor($0)) != nil } ?? false
         return ["version":1, "ok":true, "accessibility_trusted":AXIsProcessTrusted(),
                 "session_state":sessionState(), "front_conductor":verified,
-                "pid":getpid(), "app_path":Bundle.main.bundlePath]
+                "pid":getpid(), "app_path":Bundle.main.bundlePath, "continuation_protocol":2]
     }
     if request.command == "prepare-retry" { try prepareRetry(request) }
     else { try submitRetry(request, ledger: ledger) }
     return ["version":1, "ok":true]
+}
+
+func requireBundledEngine(_ connection: Int32) throws {
+    var pid: pid_t = 0
+    var length = socklen_t(MemoryLayout<pid_t>.size)
+    var own: SecCode?
+    var ownStatic: SecStaticCode?
+    var information: CFDictionary?
+    var peer: SecCode?
+    var peerStatic: SecStaticCode?
+    var peerPath: CFURL?
+    var requirement: SecRequirement?
+    guard getsockopt(connection, 0, LOCAL_PEERPID, &pid, &length) == 0, pid > 0,
+          SecCodeCopySelf([], &own) == errSecSuccess, let own,
+          SecCodeCopyStaticCode(own, [], &ownStatic) == errSecSuccess, let ownStatic,
+          SecCodeCopySigningInformation(ownStatic, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+          let team = (information as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
+          team.range(of: #"\A[A-Z0-9]{10}\z"#, options: .regularExpression) != nil,
+          SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid as String: pid] as CFDictionary, [], &peer) == errSecSuccess,
+          let peer
+    else { throw HelperError.refused("Continuation requires a signed bundled engine") }
+    let rule = "identifier \"com.ai-sub-switch.engine\" and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+    let engine = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Engine.app")
+    guard SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess,
+          SecCodeCheckValidity(peer, [], requirement) == errSecSuccess,
+          SecCodeCopyStaticCode(peer, [], &peerStatic) == errSecSuccess, let peerStatic,
+          SecCodeCopyPath(peerStatic, [], &peerPath) == errSecSuccess, let peerPath,
+          [engine, engine.appendingPathComponent("Contents/MacOS/engine")]
+            .map({ $0.resolvingSymlinksInPath().path }).contains((peerPath as URL).resolvingSymlinksInPath().path),
+          let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+          Bundle(url: engine)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String == build
+    else { throw HelperError.refused("Continuation engine signature could not be verified") }
+}
+
+func continuationResponse(_ request: ContinuationRequest, ledger: IntentLedger) throws -> [String: Any] {
+    switch request.phase {
+    case "prepare":
+        return ["version":2, "ok":true, "destination":try prepareContinuation(request, ledger: ledger)]
+    case "send":
+        try sendContinuation(request, ledger: ledger)
+        return ["version":2, "ok":true]
+    default:
+        throw HelperError.refused("Unknown continuation action")
+    }
 }
 
 func serve(_ connection: Int32, ledger: IntentLedger) {
@@ -63,6 +108,7 @@ func serve(_ connection: Int32, ledger: IntentLedger) {
     setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout.size(ofValue: noSignal)))
     var bytes = Data()
     var result: [String: Any]
+    var protocolVersion = 1
     do {
         let deadline = Date().addingTimeInterval(3)
         while !bytes.contains(10) {
@@ -72,9 +118,21 @@ func serve(_ connection: Int32, ledger: IntentLedger) {
             bytes.append(contentsOf: block.prefix(count))
         }
         guard bytes.last == 10, bytes.dropLast().contains(10) == false else { throw HelperError.refused("One request per connection is required") }
-        let request = try Request(data: Data(bytes.dropLast()))
-        result = try response(request, ledger: ledger)
-    } catch { result = ["version":1,"ok":false,"error":String(describing:error)] }
+        let data = Data(bytes.dropLast())
+        let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if body?["version"] as? Int == 2 {
+            protocolVersion = 2
+            try requireBundledEngine(connection)
+            if body?["command"] as? String == "conductor.reconcile" {
+                result = ["version": 2, "ok": true,
+                          "ledger": try ledger.lookupContinuation(ContinuationLookup(data: data))]
+            } else {
+                result = try continuationResponse(ContinuationRequest(data: data), ledger: ledger)
+            }
+        } else {
+            result = try response(Request(data: data), ledger: ledger)
+        }
+    } catch { result = ["version":protocolVersion,"ok":false,"error":String(describing:error)] }
     guard var output = try? JSONSerialization.data(withJSONObject: result) else { return }
     output.append(10)
     output.withUnsafeBytes { buffer in

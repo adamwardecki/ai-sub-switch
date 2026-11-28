@@ -141,7 +141,7 @@ public func quotaRetryIndex(_ nodes: [(String, String)]) -> Int? {
 }
 
 public final class IntentLedger {
-    private let db: Database
+    let db: Database
     public init(path: String) throws {
         let fd = Darwin.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { throw HelperError.refused("Cannot open private helper ledger") }
@@ -150,16 +150,37 @@ public final class IntentLedger {
         guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG,
               info.st_mode & 0o077 == 0 else { throw HelperError.refused("Helper ledger must be a private regular file") }
         db = try Database(path: path, readOnly: false)
-        try db.execute("CREATE TABLE IF NOT EXISTS intents(session TEXT,turn TEXT,created REAL,PRIMARY KEY(session,turn))")
+        try transaction {
+            let version = try db.rows("PRAGMA user_version").first?["user_version"]
+            guard version == "0" || version == "2" else { throw HelperError.refused("Unsupported helper ledger version") }
+            try db.execute("CREATE TABLE IF NOT EXISTS intents(session TEXT,turn TEXT,created REAL,PRIMARY KEY(session,turn))")
+            try db.execute("""
+                CREATE TABLE IF NOT EXISTS continuations(
+                    intent TEXT PRIMARY KEY, correlation TEXT NOT NULL,
+                    workspace TEXT NOT NULL, session TEXT NOT NULL, turn TEXT NOT NULL,
+                    destination TEXT UNIQUE, digest TEXT, phase TEXT NOT NULL
+                )
+                """)
+            try db.execute("PRAGMA user_version=2")
+        }
     }
-    public func record(_ request: Request) throws {
+    func transaction(_ operation: () throws -> Void) throws {
         try db.execute("BEGIN IMMEDIATE")
         do {
-            let recent = try db.rows("SELECT COUNT(*) n FROM intents WHERE session=? AND created>?", [request.session,String(Date().timeIntervalSince1970 - 300)])
-            guard Int(recent.first?["n"] ?? "3")! < 3 else { throw HelperError.refused("Helper retry budget reached") }
-            try db.execute("INSERT INTO intents VALUES(?,?,?)", [request.session,request.turn,String(Date().timeIntervalSince1970)])
+            try operation()
             try db.execute("COMMIT")
         } catch { try? db.execute("ROLLBACK"); throw error }
+    }
+    func reserve(_ request: Request) throws {
+        let now = Date().timeIntervalSince1970
+        let recent = try db.rows("SELECT COUNT(*) n FROM intents WHERE session=? AND created>?", [request.session, String(now - 300)])
+        guard let value = recent.first?["n"], let count = Int(value), count < 3 else {
+            throw HelperError.refused("Helper retry budget reached")
+        }
+        try db.execute("INSERT INTO intents VALUES(?,?,?)", [request.session, request.turn, String(now)])
+    }
+    public func record(_ request: Request) throws {
+        try transaction { try reserve(request) }
     }
 }
 

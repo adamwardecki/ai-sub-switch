@@ -220,6 +220,42 @@ class Queue:
             )
         ]
 
+    def hold_unsubmitted_continuation(
+        self, intent: RecoveryIntent, phase: str, destination: str | None
+    ) -> None:
+        if intent.candidate.action != "continue_new_chat":
+            return
+        descriptions = {
+            "unstarted": "The helper did not start creating a continuation",
+            "creating": "Inspect Conductor for a draft created during interruption",
+            "prepared": "Inspect the prepared Codex draft. The helper did not authorize Send",
+        }
+        if phase not in descriptions:
+            return
+        if intent.destination_session and (
+            phase != "prepared" or destination != intent.destination_session
+        ):
+            return
+        with self.db:
+            self.db.execute(
+                """
+                UPDATE scoped_recovery SET state='attention',detail=?,
+                    prepared_destination=COALESCE(prepared_destination,?)
+                WHERE intent_id=? AND recovery_key=? AND candidate=?
+                AND ((state='preparing' AND prepared_destination IS NULL)
+                  OR (state='submitting' AND ?='prepared' AND prepared_destination=?))
+                """,
+                (
+                    descriptions[phase],
+                    destination,
+                    intent.id,
+                    encode_key(intent.key),
+                    encode_candidate(intent.candidate),
+                    phase,
+                    destination,
+                ),
+            )
+
     def has_uncertain(self) -> bool:
         return (
             self.db.execute(

@@ -11,10 +11,13 @@ from ..domain import Account, Availability
 
 
 class Codex:
-    def __init__(self, executable, *, environment=None, cwd=None):
+    def __init__(
+        self, executable, *, environment=None, cwd=None, validate_executable=None
+    ):
         self.executable = executable
         self.environment = environment
         self.cwd = cwd
+        self.validate_executable = validate_executable
 
     def usage(self, account):
         return self._probe(account)[1]
@@ -24,6 +27,8 @@ class Codex:
         from time import monotonic
 
         state, reset, email = "unknown", None, None
+        if self.validate_executable is not None:
+            self.validate_executable(Path(self.executable))
         with (
             subprocess.Popen(
                 [self.executable, "app-server"],
@@ -132,6 +137,7 @@ class BoundCodexBackend:
         account: Account,
         *,
         workspace_directory: Path | None = None,
+        validate_executable=None,
     ) -> None:
         if (
             not executable.is_absolute()
@@ -158,6 +164,7 @@ class BoundCodexBackend:
             str(self.executable),
             environment=environment,
             cwd="/" if workspace_directory is not None else None,
+            validate_executable=validate_executable,
         )
 
     def binding(self) -> Binding:

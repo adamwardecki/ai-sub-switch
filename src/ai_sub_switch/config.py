@@ -169,7 +169,9 @@ def load_config(path: Path) -> Config:
     adapters = []
     seen = set()
     for item in _list(data.get("adapters", []), "adapters"):
-        row = _table(item, {"id", "kind", "database", "enabled"}, "adapter")
+        row = _table(
+            item, {"id", "kind", "database", "enabled", "codex_profile"}, "adapter"
+        )
         instance = _string(row.get("id"), "adapter.id")
         enabled = row.get("enabled", True)
         if (
@@ -178,9 +180,16 @@ def load_config(path: Path) -> Config:
             or type(enabled) is not bool
         ):
             raise ConfigError("Invalid or duplicate adapter")
+        profile = (
+            Path(_string(row["codex_profile"], "adapter.codex_profile")).expanduser()
+            if "codex_profile" in row
+            else None
+        )
+        if profile is not None and not profile.is_absolute():
+            raise ConfigError("adapter.codex_profile must be an absolute path")
         adapters.append(
             AdapterConfig(
-                instance, "conductor", resolve_db(row.get("database")), enabled
+                instance, "conductor", resolve_db(row.get("database")), enabled, profile
             )
         )
         seen.add(instance)

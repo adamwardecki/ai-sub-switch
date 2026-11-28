@@ -2,8 +2,8 @@
 
 Status as of November 28, 2026: **live manual handoff, destination-specific
 subscription verification and sent receipt reconciliation verified on
-Conductor 0.100.0**. Native automatic submission and live crash injection
-remain open.
+Conductor 0.100.0**. The native automation still needs live Send and crash
+acceptance.
 
 The installed Conductor is 0.100.0. Initial read-only inspection found two
 ordinary Claude chats with a current subscription rejection and no disposable
@@ -165,5 +165,31 @@ aisub --config /path/to/config.toml --codex /path/to/managed/codex \
 ```
 
 This verifies the specific installed Conductor and managed Codex versions
-above. The signed helper's automatic Send, a disposable quota-blocked
-end-to-end run, and crash injection before draft creation remain outstanding.
+above.
+
+## Native helper implementation
+
+The bundled engine and helper now use protocol 2 for continuation. The
+helper accepts these requests from the sibling engine with the same
+signing team and build number. It records the intent before creating a
+draft, and binds the exact destination and draft content to that intent.
+The engine persists the destination, verifies its live Codex subscription,
+and only then authorizes Send. The helper rechecks that launch and its
+credential file metadata at Send, verifies the latest source quota event
+and destination model, and compares the prepared draft and transcript
+bytes. It invokes the verified Send control directly. The engine checks
+Conductor's sent events and the helper's durable phase when recovering:
+provably unsubmitted drafts stay on hold for review and an unconfirmed
+Send remains unresolved.
+
+This is opt-in for the app-owned monitor. A schema 2 config needs saved
+`handoff_consent = ["codex"]`, one enabled Codex account with its expected
+subscription email as `backend_ref`, an absolute `codex_profile` on the
+Conductor adapter, and an explicit source-model mapping to
+`gpt-6.2-sol` at `high` effort. Keep the account in the existing fallback
+order. The current helper supports this model and effort on the
+verified Conductor 0.100.0 and managed Codex 0.169.0 route.
+
+The new automation is covered by fixtures. Live signed helper Send and
+crash injection still require an authorized disposable chat with a
+current Claude subscription rejection.

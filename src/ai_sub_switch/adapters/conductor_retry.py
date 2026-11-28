@@ -1,10 +1,11 @@
-"""Conductor's native same-chat action behind the scoped host contract."""
+"""Conductor operations behind the scoped host contract."""
 
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ..backends.claude import DefaultClaudeBackend
+from ..backends.codex import BoundCodexBackend
 from ..contracts import (
     Capabilities,
     HostStatus,
@@ -12,13 +13,17 @@ from ..contracts import (
     PreparedAction,
     Receipt,
     RecoveryIntent,
+    verify_binding,
 )
+from ..domain import ModelChoice
 from ..errors import DesktopUnavailable
 from ..native_helper import NativeDesktop, NativeHandoff
 from ..queue import Queue
 from .conductor import Conductor
+from .conductor_codex import DATA, verify_draft
 
 BEGINNING = datetime.min.replace(tzinfo=UTC)
+CODEX_TARGET = ModelChoice("codex", "gpt-6.2-sol", "high")
 
 
 class ConductorRetryAdapter:
@@ -30,6 +35,7 @@ class ConductorRetryAdapter:
         backend: DefaultClaudeBackend,
         queue: Queue,
         version: str,
+        codex: BoundCodexBackend | None = None,
     ) -> None:
         self.instance_id = instance_id
         self.observer = Conductor(database)
@@ -38,6 +44,7 @@ class ConductorRetryAdapter:
         self.backend = backend
         self.queue = queue
         self.version = version
+        self.codex = codex
 
     def detect(self) -> HostStatus:
         installed = self.observer.path.is_file()
@@ -66,13 +73,29 @@ class ConductorRetryAdapter:
         )
 
     def binding(self, account):
-        return self.backend.binding(account) if account.provider == "claude" else None
+        if account.provider == "claude":
+            return self.backend.binding(account)
+        if self.codex is not None and account == self.codex.account:
+            return self.codex.binding()
+        return None
 
     def capabilities(self, turn):
-        return Capabilities(same_chat_retry=turn.source.provider == "claude")
+        claude = turn.source.provider == "claude"
+        return Capabilities(
+            same_chat_retry=claude,
+            transcript_handoff=(
+                claude
+                and self.version == "0.100.0"
+                and self.codex is not None
+                and self.observer.path == (DATA / "conductor.db").resolve()
+                and self.desktop.status().get("continuation_protocol") == 2
+            ),
+        )
 
     def supports(self, turn, candidate):
-        return candidate.action == "retry" and candidate.model == turn.source
+        if candidate.action == "retry":
+            return candidate.model == turn.source
+        return candidate.model == CODEX_TARGET
 
     def busy(self, scope_id):
         return self.observer.busy() if scope_id == self.backend.scope else False
@@ -95,22 +118,53 @@ class ConductorRetryAdapter:
     def _source(self, intent):
         key = intent.key
         turn = self.observer.blocked(key.session_id, BEGINNING, None)
-        if turn is None or (turn.workspace_id, turn.turn_id, turn.source) != (
+        if turn is None or (turn.workspace_id, turn.turn_id) != (
             key.workspace_id,
             key.turn_id,
-            intent.candidate.model,
         ):
+            raise ValueError("Source turn changed")
+        if intent.candidate.action == "retry" and turn.source != intent.candidate.model:
             raise ValueError("Source turn changed")
         return turn
 
     def prepare(self, intent: RecoveryIntent) -> PreparedAction:
-        if intent.candidate.action != "retry":
-            raise ValueError("Conductor has no verified transcript handoff")
-        self.handoff.prepare_retry(self._source(intent))
+        turn = self._source(intent)
+        if intent.candidate.action == "continue_new_chat":
+            if not self.capabilities(turn).transcript_handoff or not self.supports(
+                turn, intent.candidate
+            ):
+                raise RuntimeError("Conductor transcript handoff is unavailable")
+            return self.handoff.prepare_continuation(turn, intent)
+        self.handoff.prepare_retry(turn)
         cursor = self.observer.retry_cursor(intent.key.session_id)
         return PreparedAction(intent.id, intent.key.session_id, str(cursor))
 
     def submit(self, intent, prepared):
+        if intent.candidate.action == "continue_new_chat":
+            binding = intent.candidate.binding
+            destination = prepared.destination_session
+            if (
+                prepared.intent_id != intent.id
+                or not destination
+                or destination != intent.destination_session
+            ):
+                raise RuntimeError("Missing durable continuation destination")
+            observed = verify_draft(
+                self.observer,
+                intent.key.workspace_id,
+                destination,
+                intent.candidate.account,
+                binding.executable,
+                Path(binding.profile),
+            )
+            if observed is None or not verify_binding(binding, observed.binding):
+                raise RuntimeError("Could not verify the destination subscription")
+            if self.queue.get("paused") == "1":
+                raise HostWaiting("Recovery paused after preparing the draft")
+            self.handoff.submit_continuation(
+                self._source(intent), intent, prepared, observed.witness()
+            )
+            return
         if (
             not prepared.evidence
             or prepared.destination_session != intent.key.session_id
@@ -120,7 +174,11 @@ class ConductorRetryAdapter:
 
     def reconcile(self, intent):
         if intent.candidate.action == "continue_new_chat":
-            return self.observer.continuation_receipt(intent)
+            receipt = self.observer.continuation_receipt(intent)
+            if receipt is None:
+                phase, destination = self.handoff.continuation_state(intent)
+                self.queue.hold_unsubmitted_continuation(intent, phase, destination)
+            return receipt
         if intent.evidence is None:
             return None
         key = intent.key

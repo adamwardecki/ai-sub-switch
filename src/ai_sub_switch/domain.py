@@ -70,6 +70,7 @@ class AdapterConfig:
     kind: str
     database: Path
     enabled: bool = True
+    codex_profile: Path | None = None
 
 
 @dataclass(frozen=True)

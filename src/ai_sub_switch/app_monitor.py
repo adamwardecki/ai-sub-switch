@@ -9,9 +9,11 @@ from pathlib import Path
 from time import sleep
 
 from .adapters.conductor import Conductor
+from .adapters.conductor_codex import MANAGED_CODEX, verify_managed_executable
 from .adapters.conductor_retry import ConductorRetryAdapter
 from .app_supervisor import bundled_helper_client
 from .backends.claude import Cswap, DefaultClaudeBackend
+from .backends.codex import BoundCodexBackend
 from .cli import detect_version
 from .config import load_config
 from .coordinator import tick_hosts
@@ -31,6 +33,30 @@ def conductor_busy(observer: Conductor) -> bool | None:
         return None
 
 
+def configured_codex(config, version):
+    if version != "0.100.0" or "codex" not in config.handoff_consent:
+        return None
+    accounts = [
+        item for item in config.accounts if item.enabled and item.provider == "codex"
+    ]
+    profiles = {
+        adapter.codex_profile
+        for adapter in config.adapters
+        if adapter.enabled and adapter.codex_profile is not None
+    }
+    if len(accounts) != 1 or accounts[0].organization_id or len(profiles) != 1:
+        return None
+    try:
+        return BoundCodexBackend(
+            MANAGED_CODEX,
+            profiles.pop(),
+            accounts[0],
+            validate_executable=verify_managed_executable,
+        )
+    except (OSError, ValueError):
+        return None
+
+
 def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
     config = load_config(config_path)
     clock = partial(datetime.now, UTC)
@@ -42,6 +68,10 @@ def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
         tuple(account for account in config.accounts if account.provider == "claude"),
     )
     version = detect_version() if desktop else ""
+    codex = configured_codex(config, version)
+    providers = {"claude": backend}
+    if codex is not None:
+        providers["codex"] = codex
     with (
         OperationGate(state.parent / "live.lock").acquire("app monitor"),
         OperationGate(state.with_suffix(".lock")).acquire("state ownership"),
@@ -55,6 +85,7 @@ def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
                 backend,
                 queue,
                 version,
+                codex=codex if adapter.codex_profile is not None else None,
             )
             for adapter in config.adapters
             if desktop and adapter.enabled and adapter.kind == "conductor"
@@ -84,7 +115,7 @@ def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
                 reports = {"standalone": report}
             else:
                 reports = tick_hosts(
-                    hosts, {"claude": backend}, config, queue, gate, now, clock=clock
+                    hosts, providers, config, queue, gate, now, clock=clock
                 )
             queue.set(
                 "monitor",
