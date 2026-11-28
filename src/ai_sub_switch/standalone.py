@@ -1,11 +1,21 @@
 """Opt-in Claude account rotation without a host recovery action."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from .operations import BusyError
 
 
-def tick_standalone(accounts, backend, gate, now: datetime, *, paused, busy) -> str:
+def tick_standalone(
+    accounts,
+    backend,
+    gate,
+    now: datetime,
+    *,
+    paused,
+    busy,
+    clock: Callable[[], datetime] | None = None,
+) -> str:
     try:
         with gate.acquire("standalone rotation"):
             if paused():
@@ -27,6 +37,7 @@ def tick_standalone(accounts, backend, gate, now: datetime, *, paused, busy) -> 
             if original is None:
                 return "Waiting for an enrolled Claude login"
             readings = backend.usage_many(tuple(enabled))
+            checked_at = clock() if clock is not None else now
 
             def fresh(account, state) -> bool:
                 value = readings.get(account.id)
@@ -35,7 +46,7 @@ def tick_standalone(accounts, backend, gate, now: datetime, *, paused, busy) -> 
                     and value.account_id == account.id
                     and value.state == state
                     and timedelta(0)
-                    <= now - value.observed_at
+                    <= checked_at - value.observed_at
                     <= backend.fresh_for(account)
                 )
 

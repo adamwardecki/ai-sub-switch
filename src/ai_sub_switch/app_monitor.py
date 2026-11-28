@@ -4,6 +4,7 @@ import json
 import sqlite3
 import subprocess
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from time import sleep
 
@@ -32,6 +33,7 @@ def conductor_busy(observer: Conductor) -> bool | None:
 
 def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
     config = load_config(config_path)
+    clock = partial(datetime.now, UTC)
     paths = runtime_paths()
     desktop = None if standalone else NativeDesktop(bundled_helper_client(paths))
     backend = DefaultClaudeBackend(
@@ -61,7 +63,7 @@ def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
             return 2
         gate = OperationGate(state.parent / "operation.lock", queue.has_uncertain)
         while True:
-            now = datetime.now(UTC)
+            now = clock()
             if desktop is None:
                 accounts = {account.id: account for account in config.accounts}
                 observer = Conductor(config.conductor_db)
@@ -74,6 +76,7 @@ def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
                         now,
                         paused=lambda: queue.get("paused") == "1",
                         busy=lambda observer=observer: conductor_busy(observer),
+                        clock=clock,
                     )
                     queue.set("active", backend.active(backend.scope) or "")
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
@@ -81,13 +84,13 @@ def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
                 reports = {"standalone": report}
             else:
                 reports = tick_hosts(
-                    hosts, {"claude": backend}, config, queue, gate, now
+                    hosts, {"claude": backend}, config, queue, gate, now, clock=clock
                 )
             queue.set(
                 "monitor",
                 json.dumps(
                     {
-                        "heartbeat": datetime.now(UTC).isoformat(),
+                        "heartbeat": clock().isoformat(),
                         "live": True,
                         "accessibility_trusted": desktop.trusted() if desktop else None,
                         "reports": reports,

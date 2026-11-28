@@ -64,6 +64,7 @@ class RecoveryIntent:
     origin_key: RecoveryKey
     candidate: Candidate
     evidence: str | None = None
+    destination_session: str | None = None
 
 
 class HostWaiting(RuntimeError):

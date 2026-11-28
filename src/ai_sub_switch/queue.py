@@ -178,6 +178,10 @@ class Queue:
         destination: str | None = None,
         evidence: str | None = None,
     ) -> bool:
+        if intent.candidate.action == "continue_new_chat" and (
+            not destination or destination == intent.key.session_id
+        ):
+            return False
         # The budget check and state transition are one write transaction.
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -207,9 +211,10 @@ class Queue:
                 decode_key(origin),
                 decode_candidate(candidate),
                 detail or None,
+                destination,
             )
-            for key, origin, intent_id, candidate, detail in self.db.execute(
-                """SELECT recovery_key,origin_key,intent_id,candidate,detail FROM scoped_recovery
+            for key, origin, intent_id, candidate, detail, destination in self.db.execute(
+                """SELECT recovery_key,origin_key,intent_id,candidate,detail,prepared_destination FROM scoped_recovery
                    WHERE state IN ('preparing','submitting','retrying') AND intent_id IS NOT NULL
                    ORDER BY rowid"""
             )
@@ -238,6 +243,7 @@ class Queue:
                 return False
         elif (
             receipt.destination_session == intent.key.session_id
+            or receipt.destination_session != intent.destination_session
             or not receipt.transcript_ref
         ):
             return False

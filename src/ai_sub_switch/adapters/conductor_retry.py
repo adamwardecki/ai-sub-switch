@@ -119,7 +119,9 @@ class ConductorRetryAdapter:
         self.handoff.submit_retry(self._source(intent))
 
     def reconcile(self, intent):
-        if intent.candidate.action != "retry" or intent.evidence is None:
+        if intent.candidate.action == "continue_new_chat":
+            return self.observer.continuation_receipt(intent)
+        if intent.evidence is None:
             return None
         key = intent.key
         event = self.observer.retry_event(

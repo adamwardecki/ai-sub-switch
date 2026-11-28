@@ -79,3 +79,21 @@ def test_standalone_does_not_switch_with_stale_usage_or_unknown_busy_state(tmp_p
     exhausted = Claude()
     run(tmp_path, exhausted, busy=lambda: None)
     assert exhausted.switches == []
+
+
+def test_standalone_accepts_quota_probed_after_tick_started(tmp_path):
+    current = NOW
+
+    class LiveClaude(Claude):
+        def usage_many(self, accounts):
+            nonlocal current
+            current += timedelta(seconds=2)
+            return {
+                key: Availability(value.account_id, value.state, None, current, "")
+                for key, value in super().usage_many(accounts).items()
+            }
+
+    backend = LiveClaude()
+    result = run(tmp_path, backend, clock=lambda: current)
+    assert result == "Claude account switched"
+    assert backend.switches == ["second"]

@@ -2,9 +2,10 @@
 
 Status as of November 27, 2026: **live manual handoff verified on Conductor 0.100.0**. Automatic submission, credential binding and crash recovery remain open.
 
-The installed Conductor is 0.100.0. Read-only inspection found two ordinary
-Claude chats with a current subscription rejection and no disposable chat with
-an eligible blocked turn. No ordinary chat was used as a test source.
+The installed Conductor is 0.100.0. Initial read-only inspection found two
+ordinary Claude chats with a current subscription rejection and no disposable
+chat with an eligible blocked turn. The user later authorized the manual
+handoff recorded below.
 
 Read-only inspection of the installed 0.100.0 app bundle shows that the error
 banner's **Retry in new chat** action exports the source, creates a draft in
@@ -90,3 +91,34 @@ This establishes the native UI route and the persisted shape of a successful
 handoff. The intervention used the installed app directly. It did not
 exercise the switcher's own submission, verify the credential profile
 against an independently authenticated probe, or inject a crash.
+
+## Receipt and account verification follow-up
+
+The sent message and the non-reverted `userMessage` event had the same
+body and destination turn ID. The event reported `state: sent`. The native
+attachment was stored as an inline mention with the encoded path
+`.context%2Fattachments%2F<folder>%2Fsession-transcript-<source>.md`.
+The sent row had the chosen model and the session had the chosen effort.
+There was no matching row in the attachments table for this continuation.
+
+The adapter now reconciles against that shape and the destination ID
+persisted by the coordinator before submission. It requires one matching
+sent event with the exact continuation text and intent marker. A draft,
+cancelled send, reverted event, wrong model or effort, mismatched source
+turn or plain filename leaves the intent unresolved. SQLite fixtures cover
+these cases and reopening the engine queue after submission. They do not
+exercise a native Send.
+
+The installed app's Codex authentication status check builds launch
+options without a workspace ID. A regular workspace launch can resolve
+different settings and environment variables. A process inspection also
+confirmed that a managed Codex process can be correlated to a session and
+workspace, but the observed process already had sent turns. It used
+private stdio for its App Server. There were no idle empty Codex drafts
+available for read-only inspection. The remaining feasibility check is to
+identify the exact destination's effective executable, subscription
+profile and identity before sending its transcript. The installed code
+requests a warm launch when a session in a ready local workspace is
+selected and Conductor has focus. That suggests a test on an empty
+destination may expose its launch profile before Send. The Conductor
+adapter advertises same-chat Retry while that check remains open.

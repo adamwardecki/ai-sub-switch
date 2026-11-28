@@ -110,3 +110,59 @@ def test_retry_activates_other_account_and_refuses_to_duplicate_uncertain_send(
         run_tick(tmp_path, host, config(), claude, Backend())
     assert claude.activated == [ALTERNATE.id]
     assert len(host.submitted) == 1
+
+
+def test_recovery_accepts_live_reads_completed_after_tick_started(tmp_path):
+    from datetime import timedelta
+
+    from ai_sub_switch.coordinator import tick_hosts
+    from ai_sub_switch.operations import OperationGate
+    from ai_sub_switch.queue import Queue
+
+    current = NOW
+
+    class LiveHost(ObservingHost):
+        def binding(self, account):
+            nonlocal current
+            current += timedelta(milliseconds=20)
+            return replace(super().binding(account), verified_at=current)
+
+    class LiveClaude(ActivatingBackend):
+        def usage(self, account, binding):
+            nonlocal current
+            current += timedelta(milliseconds=60)
+            status = "exhausted" if account == SOURCE else "ready"
+            return replace(
+                super().usage(account, binding), state=status, observed_at=current
+            )
+
+    host = LiveHost(Capabilities(same_chat_retry=True))
+    claude = LiveClaude()
+    with Queue(tmp_path / "state") as queue:
+        gate = OperationGate(tmp_path / "lock", queue.has_uncertain)
+        result = tick_hosts(
+            [host],
+            {"claude": claude},
+            config(),
+            queue,
+            gate,
+            NOW,
+            clock=lambda: current,
+        )
+        assert result == {host.instance_id: "Recovery recorded by host"}
+        assert claude.activated == [ALTERNATE.id]
+
+
+def test_uncertain_cross_provider_send_is_not_replayed_after_restart(tmp_path):
+    host = ObservingHost(Capabilities(True, True))
+    host.receipt = False
+    cfg = replace(config(), handoff_consent=frozenset({"codex"}))
+    claude = ActivatingBackend()
+    result = run_tick(tmp_path, host, cfg, claude, Backend())
+    assert result[host.instance_id] == "Submission is unconfirmed"
+
+    restarted = ObservingHost(Capabilities(True, True))
+    result = run_tick(tmp_path, restarted, cfg, claude, Backend())
+    assert result["recovery"] == "A previous recovery needs confirmation"
+    assert not restarted.submitted
+    assert not claude.activated

@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from subprocess import SubprocessError
 
@@ -106,7 +106,7 @@ def _candidate(
     config: Config,
     host: HostAdapter,
     providers: Mapping[str, ProviderBackend],
-    now: datetime,
+    clock: Callable[[], datetime],
 ) -> tuple[Candidate | None, str]:
     backend = providers.get(account.provider)
     if not account.enabled or backend is None:
@@ -134,7 +134,7 @@ def _candidate(
         or not binding.executable.is_absolute()
         or not binding.scope_id
         or not binding.profile
-        or binding.verified_at > now
+        or binding.verified_at > clock()
     ):
         return None, "Destination login is unverified"
     candidate = Candidate(
@@ -150,7 +150,9 @@ def _candidate(
     status = backend.usage(account, binding)
     if (
         status.account_id != account.id
-        or not timedelta(0) <= now - status.observed_at <= backend.fresh_for(account)
+        or not timedelta(0)
+        <= clock() - status.observed_at
+        <= backend.fresh_for(account)
         or (original and status.observed_at <= turn.observed_at)
         or status.state == "unknown"
     ):
@@ -173,6 +175,7 @@ def eligible_candidates(
     now: datetime,
     *,
     rejections: dict[str, str] | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> tuple[Candidate, ...]:
     """Filter before ranking so an unsupported destination cannot hide a later fallback."""
     status = host.detect()
@@ -185,13 +188,16 @@ def eligible_candidates(
         or source.provider != turn.source.provider
     ):
         return ()
+    read_time = clock if clock is not None else lambda: now
     eligible = []
     for account_id in dict.fromkeys((source.id, *config.order)):
         account = accounts.get(account_id)
         if account is None:
             continue
         try:
-            result, reason = _candidate(turn, account, config, host, providers, now)
+            result, reason = _candidate(
+                turn, account, config, host, providers, read_time
+            )
         except (OSError, ValueError, RuntimeError, SubprocessError):
             result, reason = None, "Could not verify destination capacity or login"
         if result is not None:

@@ -1,6 +1,6 @@
 import sqlite3
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from time import monotonic, sleep
@@ -399,6 +399,8 @@ def tick_hosts(
     queue: Queue,
     gate: OperationGate,
     now: datetime,
+    *,
+    clock: Callable[[], datetime] | None = None,
 ) -> dict[str, str]:
     hosts_by_id = {host.instance_id: host for host in hosts}
     reports: dict[str, str] = {}
@@ -457,7 +459,13 @@ def tick_hosts(
                         continue
                     rejected: dict[str, str] = {}
                     candidates = eligible_candidates(
-                        turn, config, host, providers, now, rejections=rejected
+                        turn,
+                        config,
+                        host,
+                        providers,
+                        now,
+                        rejections=rejected,
+                        clock=clock,
                     )
                     candidate = select_recovery(turn, candidates)
                     if candidate is None:
@@ -509,13 +517,20 @@ def tick_hosts(
                             host.instance_id: "Recovery needs confirmation after preparation",
                         }
                     if not queue.record_submission(
-                        intent, now, prepared.destination_session, prepared.evidence
+                        intent,
+                        clock() if clock else now,
+                        prepared.destination_session,
+                        prepared.evidence,
                     ):
                         return {
                             **reports,
                             host.instance_id: "Recovery could not record submission intent",
                         }
-                    intent = replace(intent, evidence=prepared.evidence)
+                    intent = replace(
+                        intent,
+                        evidence=prepared.evidence,
+                        destination_session=prepared.destination_session,
+                    )
                     host.submit(intent, prepared)
                     receipt = host.reconcile(intent)
                     if receipt is None or not queue.reconcile_receipt(intent, receipt):

@@ -1,11 +1,20 @@
 """Read-only observation and recovery receipts for local Conductor chats."""
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 
+from ..contracts import Receipt, RecoveryIntent
 from ..domain import BlockedTurn, ModelChoice
+
+
+def continuation_prompt(intent_id: str) -> str:
+    return (
+        "Read the attached transcript and continue the unfinished request. "
+        f"Handoff reference AISUB-{intent_id}."
+    )
 
 
 def quota_failure(events):
@@ -208,6 +217,76 @@ class Conductor:
                 and event.get("state") == "sent"
             ),
             None,
+        )
+
+    def continuation_receipt(self, intent: RecoveryIntent) -> Receipt | None:
+        key = intent.key
+        model = intent.candidate.model
+        destination = intent.destination_session
+        if (
+            intent.candidate.action != "continue_new_chat"
+            or model.provider != "codex"
+            or not destination
+            or destination == key.session_id
+            or not re.fullmatch(r"[a-f0-9]{32}", intent.id)
+        ):
+            return None
+        prompt = continuation_prompt(intent.id)
+        with self._connect() as db:
+            sent = db.execute(
+                """
+                SELECT e.event_id, m.content FROM sessions d
+                JOIN workspaces w ON w.local_id=d.workspace_id
+                JOIN session_messages m ON m.session_id=d.id
+                JOIN session_events e ON e.session_id=d.id AND e.event_type='userMessage'
+                    AND e.reverted_at IS NULL AND json_valid(e.content)
+                    AND json_extract(e.content,'$.state')='sent'
+                    AND json_extract(e.content,'$.turnId')=m.turn_id
+                    AND json_extract(e.content,'$.message')=m.content
+                WHERE d.id=? AND d.workspace_id=? AND w.state='ready'
+                    AND d.agent_type='codex' AND d.model=?
+                    AND d.codex_thinking_level IS ? AND COALESCE(d.is_hidden,0)=0
+                    AND m.role='user' AND m.sent_at IS NOT NULL AND m.cancelled_at IS NULL
+                    AND m.model=? AND m.turn_id<>? AND instr(m.content,?)>0
+                    AND EXISTS (
+                        SELECT 1 FROM sessions s JOIN session_messages original ON original.session_id=s.id
+                        WHERE s.id=? AND s.workspace_id=d.workspace_id AND s.agent_type='claude'
+                            AND original.role='user' AND original.turn_id=?
+                            AND original.sent_at IS NOT NULL AND original.cancelled_at IS NULL
+                    )
+                LIMIT 2
+                """,
+                (
+                    destination,
+                    key.workspace_id,
+                    model.model,
+                    model.effort,
+                    model.model,
+                    key.turn_id,
+                    prompt,
+                    key.session_id,
+                    key.turn_id,
+                ),
+            ).fetchall()
+        if len(sent) != 1 or not sent[0]["event_id"]:
+            return None
+        transcript = f"session-transcript-{key.session_id}.md"
+        # Conductor inserts a native attachment mention ahead of the user text.
+        # Correlate its exact generated path, not a filename pasted into a prompt.
+        mention = r"@⟦[^⟦⟧\r\n]+⟧\(\.context%2Fattachments%2F[A-Za-z0-9_-]+%2F"
+        if not re.fullmatch(
+            mention + re.escape(transcript) + r"\)[ \r\n]+" + re.escape(prompt),
+            sent[0]["content"],
+        ):
+            return None
+        return Receipt(
+            intent.id,
+            destination,
+            key.workspace_id,
+            key.turn_id,
+            transcript,
+            model,
+            sent[0]["event_id"],
         )
 
     def receipt(self, session, marker, source_session):
