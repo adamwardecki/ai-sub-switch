@@ -162,6 +162,35 @@ func postClick(_ center: CGPoint, pid: pid_t) throws {
 }
 
 func clickNode(_ element: AXUIElement, pid: pid_t) throws {
+    var actions: CFArray?
+    if AXUIElementCopyActionNames(element, &actions) == .success,
+       let available = actions as? [String] {
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(element, &owner) == .success, owner == pid,
+              try front() == pid else {
+            throw HelperError.refused("Conductor control or focus changed")
+        }
+        if available.contains(kAXPressAction as String) {
+            let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+            if result == .success { return }
+            guard result == .actionUnsupported else {
+                throw HelperError.refused("Conductor control activation is unconfirmed")
+            }
+        } else if (attribute(element, kAXRoleAttribute as String) as? String) == "AXPopUpButton",
+                  available.contains(kAXShowMenuAction as String) {
+            // Conductor's web pop-up advertises AXShowMenu, but opens on Space.
+            let app = AXUIElementCreateApplication(pid)
+            guard AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success,
+                  try front() == pid, let focused = attribute(app, kAXFocusedUIElementAttribute as String),
+                  CFEqual(focused, element),
+                  let down = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: false)
+            else { throw HelperError.refused("Cannot focus the Conductor menu control") }
+            down.postToPid(pid)
+            up.postToPid(pid)
+            return
+        }
+    }
     try postClick(checkedClickPoint(element, pid: pid), pid: pid)
 }
 

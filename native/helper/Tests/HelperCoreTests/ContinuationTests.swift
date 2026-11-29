@@ -63,6 +63,15 @@ final class ContinuationTests: XCTestCase {
         XCTAssertFalse(req.matchesDraft(mention + " " + mention + " " + req.prompt))
     }
 
+    func testValidatesComposerValueWithNativeAttachmentLabel() throws {
+        let req = try request()
+        let label = "Transcript of Disposable Source.md"
+        XCTAssertTrue(req.matchesComposerValue("\n\(label)\n \(req.prompt)", transcriptLabel: label))
+        XCTAssertTrue(req.matchesComposerValue(req.prompt, transcriptLabel: label))
+        XCTAssertFalse(req.matchesComposerValue("\nOther attachment\n \(req.prompt)", transcriptLabel: label))
+        XCTAssertFalse(req.matchesComposerValue("\n\(label)\n \(req.prompt) edited", transcriptLabel: label))
+    }
+
     func testDecodesSerializedConductorDraftAndRejectsExtraAttachments() throws {
         let req = try request()
         let message = "@⟦Transcript of Source.md⟧(.context%2Fattachments%2Fab12%2Fsession-transcript-\(source).md) " + req.prompt

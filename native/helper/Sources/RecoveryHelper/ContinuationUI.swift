@@ -139,10 +139,16 @@ private func activeEditor(_ ui: ChatUI) throws -> Node {
     try ui.one { ($0.role == "AXTextArea" || $0.role == "AXTextField") && $0.title == composerLabel }
 }
 
-private func typeFixedText(_ text: String, into node: Node, pid: pid_t, atEnd: Bool = false) throws {
+private func hasTextFocus(_ editor: Node, pid: pid_t) -> Bool {
     let app = AXUIElementCreateApplication(pid)
-    guard try front() == pid, let focused = attribute(app, kAXFocusedUIElementAttribute as String),
-          CFGetTypeID(focused) == AXUIElementGetTypeID(), CFEqual(focused, node.element)
+    guard let focused = attribute(app, kAXFocusedUIElementAttribute as String),
+          CFGetTypeID(focused) == AXUIElementGetTypeID()
+    else { return false }
+    return CFEqual(focused, editor.element)
+}
+
+private func typeFixedText(_ text: String, into node: Node, pid: pid_t, atEnd: Bool = false) throws {
+    guard try front() == pid, hasTextFocus(node, pid: pid)
     else { throw HelperError.refused("Conductor text focus changed") }
     if atEnd {
         for keyDown in [true, false] {
@@ -167,11 +173,12 @@ private func typeFixedText(_ text: String, into node: Node, pid: pid_t, atEnd: B
 private func sendControl(_ request: ContinuationRequest, ui: ChatUI, title: String) throws -> Node {
     _ = try ui.one { $0.role == "AXPopUpButton" && $0.title == ContinuationRequest.composerLabel }
     let attachment = try ui.one { $0.role == "AXButton" && $0.title.hasPrefix("Remove ") }
-    guard attachment.title == "Remove Transcript of \(title).md"
+    let transcriptLabel = "Transcript of \(title).md"
+    guard attachment.title == "Remove \(transcriptLabel)"
     else { throw HelperError.refused("The live composer attachments changed") }
     let editor = try activeEditor(ui)
     guard let value = attribute(editor.element, kAXValueAttribute as String) as? String,
-          value.trimmingCharacters(in: .whitespacesAndNewlines) == request.prompt
+          request.matchesComposerValue(value, transcriptLabel: transcriptLabel)
     else { throw HelperError.refused("The continuation composer was edited") }
     return try ui.one {
         $0.role == "AXButton" && ($0.title == "Send message" || $0.title.hasPrefix("Send message "))
@@ -257,10 +264,14 @@ func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) t
     let search = try poll(seconds: 3) {
         let ui = try chatUI(workspace: source.workspace, pid: initial.pid)
         try requireChat(ui, source.session)
-        return try? ui.one {
+        guard let field = try? ui.one({
             $0.role == "AXTextField" && $0.title == modelSearch
                 && (attribute($0.element, kAXValueAttribute as String) as? String ?? "").isEmpty
+        }) else { return nil as Node? }
+        if !hasTextFocus(field, pid: initial.pid) {
+            _ = AXUIElementSetAttributeValue(field.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
+        return hasTextFocus(field, pid: initial.pid) ? field : nil
     }
     try typeFixedText("GPT-6.2 Sol", into: search, pid: initial.pid)
     let option = try poll(seconds: 3) {
@@ -310,10 +321,18 @@ func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) t
         _ = try button(ui, title: "Remove Transcript of \(title).md")
         return (try activeEditor(ui), try transcriptDigest(request, markdown: markdown, withPrompt: false))
     }
-    if AXUIElementSetAttributeValue(editor.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) != .success {
-        try clickNode(editor.element, pid: initial.pid)
+    _ = AXUIElementSetAttributeValue(editor.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    if !hasTextFocus(editor, pid: initial.pid) {
+        let center = try checkedClickPoint(editor.element, pid: initial.pid)
+        try postClick(center, pid: initial.pid)
     }
-    try typeFixedText(request.prompt, into: editor, pid: initial.pid, atEnd: true)
+    let focusedEditor = try poll(seconds: 2) {
+        let ui = try chatUI(workspace: source.workspace, pid: initial.pid)
+        try requireChat(ui, draft.session)
+        let editor = try activeEditor(ui)
+        return hasTextFocus(editor, pid: initial.pid) ? editor : nil
+    }
+    try typeFixedText(request.prompt, into: focusedEditor, pid: initial.pid, atEnd: true)
     let markdown = try poll(seconds: 5) {
         let ui = try chatUI(workspace: source.workspace, pid: initial.pid)
         try requireChat(ui, draft.session)

@@ -1,9 +1,8 @@
 # Conductor cross-provider handoff feasibility
 
-Status as of November 28, 2026: **live manual handoff, destination-specific
-subscription verification and sent receipt reconciliation verified on
-Conductor 0.100.0**. The native automation still needs live Send and crash
-acceptance.
+Status as of November 29, 2026: **live native handoff, destination-specific
+subscription verification, and crash recovery verified on Conductor 0.100.0**
+with a signed arm64 development build.
 
 The installed Conductor is 0.100.0. Initial read-only inspection found two
 ordinary Claude chats with a current subscription rejection and no disposable
@@ -190,6 +189,31 @@ Conductor adapter, and an explicit source-model mapping to
 order. The current helper supports this model and effort on the
 verified Conductor 0.100.0 and managed Codex 0.169.0 route.
 
-The new automation is covered by fixtures. Live signed helper Send and
-crash injection still require an authorized disposable chat with a
-current Claude subscription rejection.
+## Live signed helper acceptance
+
+On November 29, the signed helper continued a disposable Claude chat after a
+genuine quota rejection while both enrolled Claude accounts were exhausted.
+It opened GPT-6.2 Sol at High effort in the same workspace, attached the
+source transcript, verified the destination's Codex subscription, and sent
+one continuation. Codex returned the synthetic marker from the transcript.
+
+The live test exposed differences in Conductor's Accessibility tree. The
+helper now opens the model picker through keyboard activation of the
+verified pop-up, waits for composer focus, and checks the composer value
+with its native attachment label. The helper still checks the saved
+transcript path and bytes before Send.
+
+Two separate crash runs used the signed development build. A crash after
+draft preparation left the draft for review with zero sends. A crash after
+Conductor recorded Send and before the monitor confirmed the receipt
+reconciled to one verified send after restart. Neither run replayed Send.
+The monitor also discovered a fresh disposable rejection in an isolated
+queue. When a macOS app-data prompt took Conductor out of the foreground,
+the helper left the prepared draft for review.
+
+After Claude A reset, signed build 19 repeated the post-Send crash run
+with an isolated Codex-first fallback order. Claude B was the active,
+exhausted source and Claude A had capacity. The helper waited for actual
+focus on the model-search field before typing. Conductor recorded one
+Send before the crash, and restart verified that receipt without replay.
+The shared Claude login and legacy workers were restored after the test.

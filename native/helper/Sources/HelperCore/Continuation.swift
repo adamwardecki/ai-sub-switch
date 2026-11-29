@@ -69,6 +69,14 @@ public struct ContinuationRequest {
         return role == "AXMenuItem" && (name == pickerLabel || name == pickerLabel + " Opens in new chat")
     }
 
+    public func matchesComposerValue(_ value: String, transcriptLabel: String) -> Bool {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text == prompt { return true }
+        let prefix = transcriptLabel + "\n"
+        return text.hasPrefix(prefix) &&
+            text.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines) == prompt
+    }
+
     public func matchesDraft(_ markdown: String, withPrompt: Bool = true) -> Bool {
         let prefix = #"\A@⟦[^⟦⟧\r\n]+⟧\(\.context%2Fattachments%2F[A-Za-z0-9_-]+%2F"#
         let file = NSRegularExpression.escapedPattern(for: "session-transcript-\(source.session).md")
