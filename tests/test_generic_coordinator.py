@@ -25,9 +25,13 @@ class ObservingHost(Host):
         self.accept = True
         self.busy_state = False
         self.receipt = True
+        self.moved_on = False
 
     def observe(self, since):
         return (TURN,)
+
+    def settled(self, key):
+        return self.moved_on
 
     def revalidate(self, turn):
         return self.accept
@@ -170,6 +174,42 @@ def test_failed_restart_holds_the_turn_without_recording_a_send(tmp_path):
         )
 
 
+def test_held_turn_is_released_once_the_chat_moves_on(tmp_path):
+    from ai_sub_switch.queue import Queue
+
+    class UnconfirmedRestart(ObservingHost):
+        def refresh_retry(self, intent):
+            raise RuntimeError("Restart not confirmed")
+
+    host = UnconfirmedRestart(Capabilities(same_chat_retry=True))
+    claude = ActivatingBackend()
+    run_tick(tmp_path, host, config(), claude, Backend())
+    run_tick(tmp_path, host, config(), claude, Backend())
+    with Queue(tmp_path / "state") as queue:
+        assert queue.db.execute("SELECT state FROM scoped_recovery").fetchone() == (
+            "attention",
+        )
+
+    host.moved_on = True
+    run_tick(tmp_path, host, config(), claude, Backend())
+    with Queue(tmp_path / "state") as queue:
+        assert queue.db.execute(
+            "SELECT state, detail FROM scoped_recovery"
+        ).fetchone() == ("cancelled", "The chat moved on after recovery was held")
+        assert not queue.pending()
+    assert not host.submitted
+
+
+def test_settled_check_ignores_turns_that_are_not_held(tmp_path):
+    host = ObservingHost(Capabilities(same_chat_retry=True))
+    host.moved_on = True
+    checked = []
+    host.settled = lambda key: checked.append(key) or True
+    run_tick(tmp_path, host, config(), ActivatingBackend(), Backend())
+    assert not checked
+    assert len(host.submitted) == 1
+
+
 def test_retry_quota_failure_keeps_original_attempt_budget(tmp_path):
     from datetime import timedelta
 
@@ -260,3 +300,62 @@ def test_uncertain_cross_provider_send_is_not_replayed_after_restart(tmp_path):
     assert result["recovery"] == "A previous recovery needs confirmation"
     assert not restarted.submitted
     assert not claude.activated
+
+
+def test_conductor_chat_settles_only_on_a_newer_turn_or_when_it_goes_away(
+    tmp_path,
+):
+    import sqlite3
+
+    from ai_sub_switch.adapters.conductor_retry import ConductorRetryAdapter
+    from ai_sub_switch.queue import recovery_key
+
+    path = tmp_path / "conductor.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(
+            """
+            CREATE TABLE workspaces (local_id, state);
+            CREATE TABLE sessions (id, workspace_id, status, is_hidden);
+            CREATE TABLE session_messages (
+                session_id, role, turn_id, sent_at, created_at
+            );
+            """
+        )
+        db.execute("INSERT INTO workspaces VALUES (?, 'ready')", (TURN.workspace_id,))
+        db.execute(
+            "INSERT INTO sessions VALUES (?, ?, 'working', 0)",
+            (TURN.session_id, TURN.workspace_id),
+        )
+        db.execute(
+            "INSERT INTO session_messages VALUES (?, 'user', ?, '2026-01-01T00:00', '')",
+            (TURN.session_id, TURN.turn_id),
+        )
+    adapter = ConductorRetryAdapter(
+        TURN.host_instance, path, None, None, None, "0.100.0"
+    )
+    key = recovery_key(TURN)
+
+    def update(sql, *args):
+        with sqlite3.connect(path) as db:
+            db.execute(sql, args)
+
+    # Still working on the held turn, or only an unsent draft: not settled.
+    assert adapter.settled(key) is False
+    update(
+        "INSERT INTO session_messages VALUES (?, 'user', 'draft', NULL, '2026-01-02')",
+        TURN.session_id,
+    )
+    assert adapter.settled(key) is False
+    update(
+        "INSERT INTO session_messages VALUES (?, 'user', 'newer', '2026-01-02T00:00', '')",
+        TURN.session_id,
+    )
+    assert adapter.settled(key) is True
+    update("DELETE FROM session_messages WHERE turn_id != ?", TURN.turn_id)
+    update("UPDATE workspaces SET state='archived'")
+    assert adapter.settled(key) is True
+    update("UPDATE workspaces SET state='ready'")
+    update("UPDATE sessions SET is_hidden=1")
+    assert adapter.settled(key) is True
+    update("DELETE FROM sessions")
+    assert adapter.settled(key) is True

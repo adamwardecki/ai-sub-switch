@@ -153,6 +153,13 @@ class ConductorRetryAdapter:
             raise HostWaiting(str(exc)) from None
         return True
 
+    def settled(self, key):
+        # Only positive evidence settles a held turn: a newer sent turn, or the
+        # chat or workspace going away. A chat still working on the same turn
+        # is not settled, because releasing is permanent for that turn.
+        current = self.observer.latest_turn(key.session_id)
+        return current is None or current != (key.workspace_id, key.turn_id)
+
     def _source(self, intent):
         key = intent.key
         turn = self.observer.blocked(key.session_id, BEGINNING, None)

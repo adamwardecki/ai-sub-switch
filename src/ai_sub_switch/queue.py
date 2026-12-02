@@ -273,6 +273,24 @@ class Queue:
                 ),
             )
 
+    def held(self) -> list[RecoveryKey]:
+        return [
+            decode_key(row[0])
+            for row in self.db.execute(
+                "SELECT recovery_key FROM scoped_recovery WHERE state='attention' ORDER BY rowid"
+            )
+        ]
+
+    def release(self, key: RecoveryKey, reason: str) -> bool:
+        with self.db:
+            return (
+                self.db.execute(
+                    "UPDATE scoped_recovery SET state='cancelled', detail=? WHERE recovery_key=? AND state='attention'",
+                    (reason, encode_key(key)),
+                ).rowcount
+                == 1
+            )
+
     def has_uncertain(self) -> bool:
         return (
             self.db.execute(

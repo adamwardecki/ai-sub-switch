@@ -153,6 +153,29 @@ class Conductor:
             reset,
         )
 
+    def latest_turn(self, session_id):
+        """Return (workspace, turn) of the latest sent user message, or None
+        once the chat is hidden, deleted or its workspace is no longer ready."""
+        with self._connect() as db:
+            row = db.execute(
+                """
+                SELECT s.workspace_id, s.is_hidden, w.state workspace_state
+                FROM sessions s JOIN workspaces w ON w.local_id=s.workspace_id WHERE s.id=?
+            """,
+                (session_id,),
+            ).fetchone()
+            if not row or row["is_hidden"] or row["workspace_state"] != "ready":
+                return None
+            message = db.execute(
+                """
+                SELECT turn_id FROM session_messages
+                WHERE role='user' AND session_id=? AND sent_at IS NOT NULL
+                ORDER BY sent_at DESC,rowid DESC LIMIT 1
+            """,
+                (session_id,),
+            ).fetchone()
+        return row["workspace_id"], message["turn_id"] if message else None
+
     def sessions(self):
         with self._connect() as db:
             return [

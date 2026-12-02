@@ -446,6 +446,11 @@ def tick_hosts(
                     for turn in host.observe(since):
                         if turn.host_instance == host.instance_id:
                             queue.add(turn)
+                    for key in queue.held():
+                        if key.host_instance == host.instance_id and host.settled(key):
+                            queue.release(
+                                key, "The chat moved on after recovery was held"
+                            )
                 except failures:
                     reports[host.instance_id] = "Could not read host recovery state"
             if queue.has_uncertain():
