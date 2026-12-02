@@ -126,6 +126,7 @@ def test_blocked_turn_resumes_once_after_unlock(tmp_path):
     )
     handoff = SimpleNamespace(
         prepare_retry=lambda _: calls.append("locate"),
+        restart_retry=lambda _: calls.append("restart"),
         submit_retry=lambda _: calls.append("retry"),
     )
     path = tmp_path / "state"
@@ -140,7 +141,7 @@ def test_blocked_turn_resumes_once_after_unlock(tmp_path):
     with Queue(path) as queue:
         tick(queue, config, "s", now, conductor, provider, desktop, handoff, True)
         tick(queue, config, "s", now, conductor, provider, desktop, handoff, True)
-        assert calls == ["locate", "b", "retry"]
+        assert calls == ["locate", "b", "restart", "retry"]
         assert queue.status()[0]["state"] == "verified"
 
 
@@ -189,12 +190,12 @@ def test_retry_receipt_requires_new_sent_replay_in_same_thread(tmp_path):
     path = tmp_path / "conductor.sqlite"
     with sqlite3.connect(path) as db:
         db.execute(
-            "CREATE TABLE session_events (session_id, session_index, event_type, content, reverted_at)"
+            "CREATE TABLE session_events (session_id, session_index, event_type, content, reverted_at, event_id)"
         )
 
         def add(index, turn, text="original", state="sent", resume="s"):
             db.execute(
-                "INSERT INTO session_events VALUES ('s', ?, 'userMessage', ?, NULL)",
+                "INSERT INTO session_events VALUES ('s', ?, 'userMessage', ?, NULL, ?)",
                 (
                     index,
                     json.dumps(
@@ -205,6 +206,7 @@ def test_retry_receipt_requires_new_sent_replay_in_same_thread(tmp_path):
                             "resume": resume,
                         }
                     ),
+                    f"event-{index}",
                 ),
             )
 

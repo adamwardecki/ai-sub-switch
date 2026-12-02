@@ -11,6 +11,7 @@ class Account:
     provider: str
     backend_ref: str
     enabled: bool
+    organization_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,16 @@ class Availability:
     resets_at: datetime | None
     observed_at: datetime
     reason: str
+    five_hour_pct: float | None = None
+    seven_day_pct: float | None = None
+
+
+@dataclass(frozen=True)
+class RecoveryKey:
+    host_instance: str
+    workspace_id: str
+    session_id: str
+    turn_id: str
 
 
 @dataclass(frozen=True)
@@ -42,6 +53,8 @@ class BlockedTurn:
     source: ModelChoice
     observed_at: datetime
     resets_at: datetime | None
+    host_instance: str = "conductor"
+    origin_key: RecoveryKey | None = None
 
 
 @dataclass(frozen=True)
@@ -54,11 +67,22 @@ class ModelMapping:
 
 
 @dataclass(frozen=True)
+class AdapterConfig:
+    instance_id: str
+    kind: str
+    database: Path
+    enabled: bool = True
+    codex_profile: Path | None = None
+
+
+@dataclass(frozen=True)
 class Config:
     accounts: tuple[Account, ...]
     order: tuple[str, ...]
     mappings: tuple[ModelMapping, ...]
     conductor_db: Path
+    handoff_consent: frozenset[str] = frozenset()
+    adapters: tuple[AdapterConfig, ...] = ()
 
 
 @dataclass(frozen=True)

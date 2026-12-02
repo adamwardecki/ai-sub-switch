@@ -13,13 +13,13 @@ classifiers = [
   "Topic :: Software Development",
 ]
 requires-python = ">=3.12"
+dependencies = [
+  "claude-swap==1.2.0",
+  "tomlkit==0.13.3",
+]
 
 [project.optional-dependencies]
-macos = [
-  "pyobjc-framework-Cocoa==13.0; sys_platform == 'darwin'",
-  "pyobjc-framework-Quartz==13.0; sys_platform == 'darwin'",
-  "pyobjc-framework-ApplicationServices==13.0; sys_platform == 'darwin'",
-]
+macos = []
 
 [project.urls]
 Repository = "https://github.com/adamwardecki/ai-sub-switch"
@@ -30,6 +30,10 @@ Changelog = "https://github.com/adamwardecki/ai-sub-switch/blob/main/CHANGELOG.m
 aisub = "ai_sub_switch.cli:main"
 
 [dependency-groups]
+build = [
+    "certifi>=2026.11.20",
+    "pyinstaller==6.22.3",
+]
 dev = ["pytest>=8", "ruff>=0.11"]
 
 [build-system]
@@ -43,4 +47,4 @@ packages = ["src/ai_sub_switch"]
 "examples/config.toml" = "ai_sub_switch/default-config.toml"
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/examples", "/pyproject.toml", "/uv.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+include = ["/src", "/tests", "/examples", "/native/helper/Package.swift", "/native/helper/Sources", "/native/helper/Tests", "/scripts/build-helper.py", "/pyproject.toml", "/uv.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]

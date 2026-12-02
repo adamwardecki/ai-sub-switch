@@ -23,6 +23,7 @@ jobs:
       - run: uv run --locked --extra macos ruff check src tests
       - run: uv run --locked ruff format --check src tests
       - run: uv run --locked pytest -q
+      - run: swift test --package-path native/helper
       - run: uv build --no-sources
       - run: uvx --from twine twine check --strict dist/*
       - name: Verify the installed wheel
@@ -33,11 +34,43 @@ jobs:
           wheels=("$PWD"/dist/*.whl)
           test "${#wheels[@]}" -eq 1
           test -f "${wheels[0]}"
-          uv pip install --python "$test_dir/bin/python" "ai-sub-switch[macos] @ file://${wheels[0]}"
+          uv pip install --python "$test_dir/bin/python" "ai-sub-switch @ file://${wheels[0]}"
           "$test_dir/bin/aisub" --help
           "$test_dir/bin/aisub" --config "$test_dir/config.toml" init
           "$test_dir/bin/aisub" --config "$test_dir/config.toml" validate
+          "$test_dir/bin/aisub" --state "$test_dir/state.sqlite" status --json
+          "$test_dir/bin/python" -c 'import os, sys; from pathlib import Path; from ai_sub_switch.providers import resolve_cswap; os.environ["PATH"] = ""; assert Path(resolve_cswap()) == Path(sys.executable).with_name("cswap")'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-distributions
           path: dist/
+
+  frozen-app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      AISUB_TEST_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.7"
+          python-version: "3.12"
+      - name: Build and smoke-test the native architecture
+        shell: bash
+        run: |
+          test "$(uname -m)" = "$AISUB_TEST_ARCH"
+          app="$RUNNER_TEMP/Frozen Switcher.app"
+          uv run --locked --group build python scripts/build-app.py \
+            --arch "$AISUB_TEST_ARCH" --version 0.1.0 --build 1 \
+            --development --output "$app"
+          uv run --locked python scripts/smoke-app.py --app "$app" --arch "$AISUB_TEST_ARCH"

@@ -1,0 +1,185 @@
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from ai_sub_switch.contracts import Binding, Candidate, RecoveryIntent
+from ai_sub_switch.domain import Account, BlockedTurn, ModelChoice, RecoveryKey
+from ai_sub_switch.native_helper import NativeHandoff, decode_response
+
+NOW = datetime.now(UTC)
+WORKSPACE = "11111111-1111-4111-8111-111111111111"
+SOURCE = "22222222-2222-4222-8222-222222222222"
+TURN = "33333333-3333-4333-8333-333333333333"
+DESTINATION = "44444444-4444-4444-8444-444444444444"
+BLOCKED = BlockedTurn(
+    WORKSPACE,
+    SOURCE,
+    TURN,
+    "failure",
+    "claude",
+    ModelChoice("claude", "sonnet", "high"),
+    NOW,
+    None,
+)
+TARGET = Candidate(
+    Account("codex", "Codex", "codex", "fixture@example.invalid", True),
+    ModelChoice("codex", "gpt-6.2-sol", "high"),
+    Binding("codex", "codex", "scope", Path("/codex"), "/profile", NOW),
+    "continue_new_chat",
+)
+KEY = RecoveryKey("conductor", WORKSPACE, SOURCE, TURN)
+INTENT = RecoveryIntent("a" * 32, KEY, KEY, TARGET)
+
+
+def test_native_protocol_v2_binds_prepare_and_send_without_transcript_or_identity():
+    def request(**params):
+        sent.append(params)
+        return {"destination": DESTINATION}
+
+    sent = []
+    handoff = NativeHandoff(SimpleNamespace(client=SimpleNamespace(request=request)))
+    prepared = handoff.prepare_continuation(BLOCKED, INTENT)
+    assert prepared.destination_session == DESTINATION
+    witness = {
+        "conductor": 11,
+        "codex": 12,
+        "started": 13,
+        "expires": 14,
+        "profile": "/profile",
+        "files": [],
+    }
+    handoff.submit_continuation(BLOCKED, INTENT, prepared, witness)
+    assert [item["phase"] for item in sent] == ["prepare", "send"]
+    assert all(item["version"] == 2 and item["intent"] == INTENT.id for item in sent)
+    assert sent[0]["binding"] == sent[1]["binding"]
+    assert sent[1]["destination"] == DESTINATION
+    assert sent[1]["witness"] == witness
+    for payload in sent:
+        assert "prompt" not in payload
+        assert TARGET.account.backend_ref not in str(payload)
+
+
+def test_native_protocol_refuses_old_or_invalid_reply():
+    assert decode_response(b'{"version":2,"ok":true}', expected_version=2)["ok"]
+    with pytest.raises(RuntimeError, match="Unsupported"):
+        decode_response(b'{"version":1,"ok":true}', expected_version=2)
+
+
+def test_conductor_never_dispatches_send_when_draft_binding_changes(
+    tmp_path, monkeypatch
+):
+    from ai_sub_switch.adapters import conductor_retry
+    from ai_sub_switch.contracts import PreparedAction
+
+    adapter = conductor_retry.ConductorRetryAdapter(
+        "conductor", tmp_path / "conductor", SimpleNamespace(), None, None, "0.100.0"
+    )
+    monkeypatch.setattr(adapter, "_source", lambda _: BLOCKED)
+    monkeypatch.setattr(
+        conductor_retry,
+        "verify_draft",
+        lambda *args: SimpleNamespace(
+            binding=replace(TARGET.binding, profile="/wrong")
+        ),
+    )
+    sends = []
+    adapter.handoff = SimpleNamespace(
+        submit_continuation=lambda *args: sends.append(args)
+    )
+    prep = PreparedAction(INTENT.id, DESTINATION)
+    with pytest.raises(RuntimeError, match="subscription"):
+        adapter.submit(replace(INTENT, destination_session=DESTINATION), prep)
+    assert not sends
+
+
+def test_app_requires_saved_consent_and_an_explicit_codex_profile(
+    tmp_path, monkeypatch
+):
+    from ai_sub_switch import app_monitor
+    from ai_sub_switch.config import load_config
+
+    exe = tmp_path / "codex"
+    exe.touch()
+    monkeypatch.setattr(app_monitor, "MANAGED_CODEX", exe)
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(f"""
+schema_version = 2
+handoff_consent = ["codex"]
+order = ["codex"]
+
+[[adapters]]
+id = "conductor"
+kind = "conductor"
+database = "{tmp_path / "conductor.db"}"
+codex_profile = "{profile}"
+
+[[accounts]]
+id = "codex"
+provider = "codex"
+backend_ref = "fixture@example.invalid"
+""")
+    config = load_config(config_path)
+    backend = app_monitor.configured_codex(config, "0.100.0")
+    assert backend is not None and backend.profile == profile.resolve()
+    assert app_monitor.configured_codex(config, "0.96.0") is None
+    assert (
+        app_monitor.configured_codex(
+            replace(config, handoff_consent=frozenset()), "0.100.0"
+        )
+        is None
+    )
+    without_profile = replace(
+        config, adapters=(replace(config.adapters[0], codex_profile=None),)
+    )
+    assert app_monitor.configured_codex(without_profile, "0.100.0") is None
+
+
+def test_codex_probe_refuses_unsigned_executable_before_launch(tmp_path):
+    from ai_sub_switch.backends.codex import BoundCodexBackend
+
+    program = tmp_path / "codex"
+    program.touch()
+    queried = []
+
+    def check(executable):
+        queried.append(executable)
+        raise RuntimeError("Unsigned Codex runtime")
+
+    backend = BoundCodexBackend(
+        program, tmp_path, TARGET.account, validate_executable=check
+    )
+    with pytest.raises(RuntimeError, match="Unsigned"):
+        backend.active(backend.binding().scope_id)
+    assert queried == [program.resolve()]
+
+
+def test_reconcile_retains_created_draft_for_attention_without_restarting(tmp_path):
+    from ai_sub_switch.adapters.conductor_retry import ConductorRetryAdapter
+    from ai_sub_switch.queue import Queue
+
+    with Queue(tmp_path / "state") as queue:
+        queue.add(BLOCKED)
+        intent = queue.create_intent(BLOCKED, TARGET)
+        adapter = ConductorRetryAdapter(
+            "conductor",
+            tmp_path / "local.sqlite",
+            SimpleNamespace(),
+            None,
+            queue,
+            "0.100.0",
+        )
+        adapter.handoff = SimpleNamespace(
+            continuation_state=lambda _: ("prepared", DESTINATION)
+        )
+        assert adapter.reconcile(intent) is None
+        assert not queue.has_uncertain()
+        assert not queue.pending()
+        state, destination = queue.db.execute(
+            "SELECT state,prepared_destination FROM scoped_recovery"
+        ).fetchone()
+        assert (state, destination) == ("attention", DESTINATION)
