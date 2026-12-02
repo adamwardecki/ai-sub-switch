@@ -208,7 +208,15 @@ class Cswap:
             if row.get("disabled") or row.get("kind") == "api_key":
                 state = "unknown"
 
-            known_usage = usage if state in {"ready", "exhausted"} else {}
+            # Percentages are for display: keep cswap's last good reading even
+            # when it is too old for recovery, which only trusts ``state``.
+            known_usage = (
+                usage
+                if status == "ok"
+                and not row.get("disabled")
+                and row.get("kind") != "api_key"
+                else {}
+            )
 
             result[account.id] = Availability(
                 account.id,

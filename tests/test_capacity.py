@@ -78,3 +78,19 @@ def test_untrusted_capacity_is_not_used(monkeypatch, age):
     )
     assert usage["a"].state == "unknown"
     assert selection.kind == "wait"
+
+
+def test_stale_reading_keeps_last_percentages_but_cannot_drive_recovery(monkeypatch):
+    accounts, usage = capacity(monkeypatch, 420, pct=44)
+    assert (usage["a"].state, usage["a"].five_hour_pct, usage["a"].seven_day_pct) == (
+        "unknown",
+        44,
+        44,
+    )
+    selection = select_target(
+        turn("b"),
+        Config(accounts, ("a", "b"), (), Path("unused")),
+        usage,
+        datetime.now(UTC),
+    )
+    assert selection.account_id != "a"
