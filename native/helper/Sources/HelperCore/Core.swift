@@ -21,10 +21,10 @@ public struct Request {
               let version = body["version"] as? NSNumber,
               CFGetTypeID(version) != CFBooleanGetTypeID(), version == 1,
               let command = body["command"] as? String,
-              ["status", "request-access", "prepare-retry", "retry"].contains(command)
+              ["status", "request-access", "prepare-retry", "restart-retry", "retry"].contains(command)
         else { throw HelperError.refused("Invalid helper request") }
         self.command = command
-        let mutation = command == "prepare-retry" || command == "retry"
+        let mutation = ["prepare-retry", "restart-retry", "retry"].contains(command)
         let keys: Set<String> = mutation ? ["version","command","workspace","session","turn","model","effort"] : ["version","command"]
         guard Set(body.keys) == keys else { throw HelperError.refused("Unexpected helper request fields") }
         func uuid(_ key: String) throws -> String {

@@ -82,13 +82,17 @@ private func button(_ ui: ChatUI, title: String) throws -> Node {
     try ui.one { $0.role == "AXButton" && $0.title == title }
 }
 
-private func poll<T>(seconds: TimeInterval, _ block: () throws -> T?) throws -> T {
+private func poll<T>(
+    seconds: TimeInterval,
+    timeoutMessage: String = "Conductor did not show the expected draft state",
+    _ block: () throws -> T?
+) throws -> T {
     let deadline = Date().addingTimeInterval(seconds)
     repeat {
         if let result = try block() { return result }
         Thread.sleep(forTimeInterval: 0.12)
     } while Date() < deadline
-    throw HelperError.refused("Conductor did not show the expected draft state")
+    throw HelperError.refused(timeoutMessage)
 }
 
 private func database() throws -> Database {
@@ -139,16 +143,16 @@ private func activeEditor(_ ui: ChatUI) throws -> Node {
     try ui.one { ($0.role == "AXTextArea" || $0.role == "AXTextField") && $0.title == composerLabel }
 }
 
-private func hasTextFocus(_ editor: Node, pid: pid_t) -> Bool {
+private func hasFocus(_ node: Node, pid: pid_t) -> Bool {
     let app = AXUIElementCreateApplication(pid)
     guard let focused = attribute(app, kAXFocusedUIElementAttribute as String),
           CFGetTypeID(focused) == AXUIElementGetTypeID()
     else { return false }
-    return CFEqual(focused, editor.element)
+    return CFEqual(focused, node.element)
 }
 
 private func typeFixedText(_ text: String, into node: Node, pid: pid_t, atEnd: Bool = false) throws {
-    guard try front() == pid, hasTextFocus(node, pid: pid)
+    guard try front() == pid, hasFocus(node, pid: pid)
     else { throw HelperError.refused("Conductor text focus changed") }
     if atEnd {
         for keyDown in [true, false] {
@@ -170,6 +174,100 @@ private func typeFixedText(_ text: String, into node: Node, pid: pid_t, atEnd: B
     }
 }
 
+func restartRetry(_ request: Request) throws {
+    let db = try database()
+    let local = try db.rows("""
+        SELECT s.id FROM sessions s JOIN workspaces w ON w.local_id=s.workspace_id
+        WHERE s.id=? AND s.workspace_id=? AND s.closed_at IS NULL
+        AND COALESCE(w.hosting_server_url,'') IN ('','/')
+        """, [request.session, request.workspace])
+    guard local.count == 1 else { throw HelperError.refused("Claude restart requires a local chat") }
+    try validate(request)
+    let (pid, _) = try retryButton(request)
+    let ui = try chatUI(workspace: request.workspace, pid: pid)
+    try requireChat(ui, request.session)
+
+    let command = "/restart"
+    let confirmation = "Restarted Claude Code"
+    let failure = "Failed to restart Claude Code"
+    func current() throws -> ChatUI {
+        let ui = try chatUI(workspace: request.workspace, pid: pid)
+        try requireChat(ui, request.session)
+        return ui
+    }
+    func value(_ editor: Node) -> String {
+        (attribute(editor.element, kAXValueAttribute as String) as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    func notification(_ ui: ChatUI, _ title: String) throws -> Bool {
+        for node in ui.nodes where node.title.hasPrefix("Notifications") {
+            if try walk(node.element).contains(where: { $0.role == "AXHeading" && $0.title == title }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    let initial = try activeEditor(ui)
+    guard (value(initial).isEmpty || value(initial) == composerLabel),
+          try draftMarkdown(request.session).isEmpty,
+          try !notification(ui, confirmation), try !notification(ui, failure)
+    else { throw HelperError.refused("Conductor has an existing draft or restart result") }
+    if !hasFocus(initial, pid: pid) {
+        _ = AXUIElementSetAttributeValue(initial.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    }
+    let editor = try activeEditor(current())
+    guard (value(editor).isEmpty || value(editor) == composerLabel),
+          try draftMarkdown(request.session).isEmpty
+    else { throw HelperError.refused("The Conductor draft changed") }
+    try typeFixedText(command + " ", into: editor, pid: pid)
+
+    let send = try poll(seconds: 3, timeoutMessage: "Conductor did not enable Send for /restart") {
+        let ui = try current()
+        let editor = try activeEditor(ui)
+        guard value(editor) == command, hasFocus(editor, pid: pid),
+              !ui.nodes.contains(where: { $0.role == "AXButton" && $0.title.hasPrefix("Remove ") })
+        else { return nil as Node? }
+        return try? enabledSendControl(ui, editor: editor)
+    }
+    let draft = try draftMarkdown(request.session).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard draft.isEmpty || draft == command else { throw HelperError.refused("The Conductor draft changed") }
+    try validate(request)
+    let final = try current()
+    let selected = try activeEditor(final)
+    guard hasFocus(selected, pid: pid), value(selected) == command,
+          !final.nodes.contains(where: { $0.role == "AXButton" && $0.title.hasPrefix("Remove ") }),
+          CFEqual(try enabledSendControl(final, editor: selected).element, send.element)
+    else { throw HelperError.refused("The Conductor restart command changed") }
+    // Conductor's Send can be keyboard-focusable even when its AX hit-test
+    // returns a surrounding group. Activate the verified button with Space.
+    guard AXUIElementSetAttributeValue(send.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+    else { throw HelperError.refused("Cannot focus Send for /restart") }
+    let focusedSend = try poll(seconds: 2, timeoutMessage: "Conductor did not focus Send for /restart") {
+        let ui = try current()
+        let editor = try activeEditor(ui)
+        guard value(editor) == command,
+              !ui.nodes.contains(where: { $0.role == "AXButton" && $0.title.hasPrefix("Remove ") }),
+              let control = try? enabledSendControl(ui, editor: editor),
+              CFEqual(control.element, send.element), hasFocus(control, pid: pid)
+        else { return nil as Node? }
+        return control
+    }
+    guard try front() == pid, hasFocus(focusedSend, pid: pid),
+          let down = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: false)
+    else { throw HelperError.refused("Conductor Send focus changed before /restart") }
+    down.postToPid(pid)
+    up.postToPid(pid)
+    let _: Bool = try poll(seconds: 7, timeoutMessage: "Conductor did not confirm the Claude restart after Send") {
+        let ui = try current()
+        if try notification(ui, failure) { throw HelperError.refused("Conductor rejected the Claude restart") }
+        return try notification(ui, confirmation) ? true : nil
+    }
+    try validate(request)
+    _ = try retryButton(request)
+}
+
 private func sendControl(_ request: ContinuationRequest, ui: ChatUI, title: String) throws -> Node {
     _ = try ui.one { $0.role == "AXPopUpButton" && $0.title == ContinuationRequest.composerLabel }
     let attachment = try ui.one { $0.role == "AXButton" && $0.title.hasPrefix("Remove ") }
@@ -180,10 +278,23 @@ private func sendControl(_ request: ContinuationRequest, ui: ChatUI, title: Stri
     guard let value = attribute(editor.element, kAXValueAttribute as String) as? String,
           request.matchesComposerValue(value, transcriptLabel: transcriptLabel)
     else { throw HelperError.refused("The continuation composer was edited") }
-    return try ui.one {
+    return try enabledSendControl(ui, editor: editor)
+}
+
+private func enabledSendControl(_ ui: ChatUI, editor: Node) throws -> Node {
+    let composer = try ui.one { $0.role == "AXGroup" && $0.title == "composer" }
+    let nodes = try walk(composer.element, skipWebAreas: true)
+    guard nodes.contains(where: { CFEqual($0.element, editor.element) }) else {
+        throw HelperError.refused("Conductor editor is outside the composer")
+    }
+    let candidates = nodes.filter {
         $0.role == "AXButton" && ($0.title == "Send message" || $0.title.hasPrefix("Send message "))
             && attribute($0.element, kAXEnabledAttribute as String) as? Bool == true
     }
+    guard candidates.count == 1 else {
+        throw HelperError.refused("Cannot identify a unique Send in the Conductor composer")
+    }
+    return candidates[0]
 }
 
 private func transcriptDigest(_ request: ContinuationRequest, markdown: String, withPrompt: Bool = true) throws -> String {
@@ -268,10 +379,10 @@ func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) t
             $0.role == "AXTextField" && $0.title == modelSearch
                 && (attribute($0.element, kAXValueAttribute as String) as? String ?? "").isEmpty
         }) else { return nil as Node? }
-        if !hasTextFocus(field, pid: initial.pid) {
+        if !hasFocus(field, pid: initial.pid) {
             _ = AXUIElementSetAttributeValue(field.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
-        return hasTextFocus(field, pid: initial.pid) ? field : nil
+        return hasFocus(field, pid: initial.pid) ? field : nil
     }
     try typeFixedText("GPT-6.2 Sol", into: search, pid: initial.pid)
     let option = try poll(seconds: 3) {
@@ -322,7 +433,7 @@ func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) t
         return (try activeEditor(ui), try transcriptDigest(request, markdown: markdown, withPrompt: false))
     }
     _ = AXUIElementSetAttributeValue(editor.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-    if !hasTextFocus(editor, pid: initial.pid) {
+    if !hasFocus(editor, pid: initial.pid) {
         let center = try checkedClickPoint(editor.element, pid: initial.pid)
         try postClick(center, pid: initial.pid)
     }
@@ -330,7 +441,7 @@ func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) t
         let ui = try chatUI(workspace: source.workspace, pid: initial.pid)
         try requireChat(ui, draft.session)
         let editor = try activeEditor(ui)
-        return hasTextFocus(editor, pid: initial.pid) ? editor : nil
+        return hasFocus(editor, pid: initial.pid) ? editor : nil
     }
     try typeFixedText(request.prompt, into: focusedEditor, pid: initial.pid, atEnd: true)
     let markdown = try poll(seconds: 5) {

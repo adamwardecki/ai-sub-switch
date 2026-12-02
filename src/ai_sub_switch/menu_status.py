@@ -14,6 +14,7 @@ def menu_status(config_path: Path, state_path: Path) -> dict:
     active = None
     accessibility = None
     pending = attention = 0
+    retry_message = None
     recovery = "stopped" if config else "unconfigured"
     has_state = state_path.exists()
     if has_state:
@@ -57,6 +58,15 @@ def menu_status(config_path: Path, state_path: Path) -> dict:
                     recovery = "running"
                     trusted = monitor.get("accessibility_trusted")
                     accessibility = trusted if isinstance(trusted, bool) else None
+                    reports = monitor.get("reports")
+                    if isinstance(reports, dict):
+                        for message in (
+                            "Claude restart could not be confirmed",
+                            "Claude retry sent in Conductor",
+                        ):
+                            if message in reports.values():
+                                retry_message = message
+                                break
                 else:
                     recovery = "observe_only"
             else:
@@ -83,6 +93,7 @@ def menu_status(config_path: Path, state_path: Path) -> dict:
         "pending": pending,
         "attention": attention,
         "accessibility": accessibility,
+        **({"retry_message": retry_message} if retry_message else {}),
     }
 
 

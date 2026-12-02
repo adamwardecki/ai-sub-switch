@@ -35,6 +35,10 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(quotaRetryIndex(nodes + [("AXStaticText", "Claude Code error: Server unavailable"), ("AXButton", "Retry")]))
         XCTAssertNil(quotaRetryIndex([("AXButton", "Retry")]))
     }
+    func testRestartRequestAcceptsOnlyTheScopedAction() throws {
+        XCTAssertEqual(try request(["command": "restart-retry"]).session, session)
+        XCTAssertThrowsError(try request(["command": "restart-retry", "text": "/clear"]))
+    }
     func testIntentIsDurableAndCannotBeRepeated() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

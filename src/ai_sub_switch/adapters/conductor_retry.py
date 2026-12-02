@@ -1,5 +1,9 @@
 """Conductor operations behind the scoped host contract."""
 
+import json
+import os
+import pwd
+import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,10 +24,44 @@ from ..errors import DesktopUnavailable
 from ..native_helper import NativeDesktop, NativeHandoff
 from ..queue import Queue
 from .conductor import Conductor
-from .conductor_codex import DATA, verify_draft
+from .conductor_codex import DATA, _verify_signature, verify_draft
 
 BEGINNING = datetime.min.replace(tzinfo=UTC)
 CODEX_TARGET = ModelChoice("codex", "gpt-6.2-sol", "high")
+
+
+def verify_default_claude_login(account) -> None:
+    executable = (DATA / "bin/claude").resolve(strict=True)
+    if (
+        executable.name != "claude"
+        or executable.parents[1] != (DATA / "agent-binaries/claude").resolve()
+    ):
+        raise ValueError("Unsupported managed Claude executable")
+    _verify_signature(executable, "com.anthropic.claude-code", "Q6L2SF6YDW")
+    home = Path.home()
+    user = pwd.getpwuid(os.getuid()).pw_name
+    result = subprocess.run(
+        [str(executable), "auth", "status", "--json"],
+        env={"HOME": str(home), "PATH": os.defpath, "USER": user, "LOGNAME": user},
+        capture_output=True,
+        check=True,
+        timeout=8,
+        stdin=subprocess.DEVNULL,
+    )
+    status = json.loads(result.stdout)
+    if (
+        not isinstance(status, dict)
+        or status.get("loggedIn") is not True
+        or status.get("authMethod") != "claude.ai"
+        or status.get("apiProvider") != "firstParty"
+        or status.get("configDirectory") != str(home / ".claude")
+        or status.get("email") != account.backend_ref
+        or (
+            account.organization_id is not None
+            and (status.get("orgId") or "") != account.organization_id
+        )
+    ):
+        raise ValueError("Claude did not confirm the selected default subscription")
 
 
 class ConductorRetryAdapter:
@@ -139,6 +177,15 @@ class ConductorRetryAdapter:
         cursor = self.observer.retry_cursor(intent.key.session_id)
         return PreparedAction(intent.id, intent.key.session_id, str(cursor))
 
+    def refresh_retry(self, intent: RecoveryIntent) -> PreparedAction:
+        turn = self._source(intent)
+        if self.observer.path != (DATA / "conductor.db").resolve():
+            raise ValueError("This Conductor database cannot be restarted locally")
+        self.handoff.restart_retry(turn)
+        verify_default_claude_login(intent.candidate.account)
+        cursor = self.observer.retry_cursor(turn.session_id)
+        return PreparedAction(intent.id, turn.session_id, str(cursor))
+
     def submit(self, intent, prepared):
         if intent.candidate.action == "continue_new_chat":
             binding = intent.candidate.binding
@@ -182,11 +229,12 @@ class ConductorRetryAdapter:
         if intent.evidence is None:
             return None
         key = intent.key
-        event = self.observer.retry_event(
+        submission = self.observer.retry_submission(
             key.session_id, key.turn_id, int(intent.evidence)
         )
-        if event is None:
+        if submission is None:
             return None
+        event, destination_turn = submission
         return Receipt(
             intent.id,
             key.session_id,
@@ -195,4 +243,5 @@ class ConductorRetryAdapter:
             None,
             intent.candidate.model,
             event,
+            destination_turn=destination_turn,
         )

@@ -41,6 +41,9 @@ class ObservingHost(Host):
         )
         return PreparedAction(intent.id, session)
 
+    def refresh_retry(self, intent):
+        return self.prepare(intent)
+
     def submit(self, intent, prepared):
         self.submitted.append(intent)
 
@@ -112,6 +115,97 @@ def test_retry_activates_other_account_and_refuses_to_duplicate_uncertain_send(
     assert len(host.submitted) == 1
 
 
+def test_same_chat_retry_waits_for_restart_after_recording_activation(tmp_path):
+    from ai_sub_switch.coordinator import tick_hosts
+    from ai_sub_switch.operations import OperationGate
+    from ai_sub_switch.queue import Queue
+
+    steps = []
+    claude = ActivatingBackend()
+
+    class RestartingHost(ObservingHost):
+        def refresh_retry(self, intent):
+            assert claude.active("profile") == ALTERNATE.id
+            assert queue.get("active") == ALTERNATE.id
+            assert queue.get("account_since") == NOW.isoformat()
+            steps.append("restart")
+            return super().refresh_retry(intent)
+
+        def submit(self, intent, prepared):
+            steps.append("retry")
+            super().submit(intent, prepared)
+
+    host = RestartingHost(Capabilities(same_chat_retry=True))
+    with Queue(tmp_path / "state") as queue:
+        tick_hosts(
+            [host],
+            {"claude": claude},
+            config(),
+            queue,
+            OperationGate(tmp_path / "lock", queue.has_uncertain),
+            NOW,
+        )
+    assert steps == ["restart", "retry"]
+
+
+def test_failed_restart_holds_the_turn_without_recording_a_send(tmp_path):
+    from ai_sub_switch.queue import Queue
+
+    class UnconfirmedRestart(ObservingHost):
+        def refresh_retry(self, intent):
+            raise RuntimeError("Restart not confirmed")
+
+    host = UnconfirmedRestart(Capabilities(same_chat_retry=True))
+    claude = ActivatingBackend()
+    result = run_tick(tmp_path, host, config(), claude, Backend())
+    assert result[host.instance_id] == "Claude restart could not be confirmed"
+    assert not host.submitted
+    with Queue(tmp_path / "state") as queue:
+        assert not queue.has_uncertain()
+        assert queue.db.execute(
+            "SELECT state, submitted_at FROM scoped_recovery"
+        ).fetchone() == (
+            "attention",
+            None,
+        )
+
+
+def test_retry_quota_failure_keeps_original_attempt_budget(tmp_path):
+    from datetime import timedelta
+
+    from ai_sub_switch.coordinator import tick_hosts
+    from ai_sub_switch.operations import OperationGate
+    from ai_sub_switch.queue import Queue, recovery_key
+
+    replay = replace(
+        TURN,
+        turn_id="replayed-turn",
+        event_id="next-limit",
+        account_id=ALTERNATE.id,
+        observed_at=NOW + timedelta(seconds=1),
+    )
+
+    class RateLimitedRetry(ObservingHost):
+        def observe(self, since):
+            return (replay,) if self.submitted else (TURN,)
+
+        def reconcile(self, intent):
+            receipt = super().reconcile(intent)
+            if receipt and intent.key.turn_id == TURN.turn_id:
+                return replace(receipt, destination_turn=replay.turn_id)
+            return receipt
+
+    host = RateLimitedRetry(Capabilities(same_chat_retry=True))
+    claude = ActivatingBackend()
+    with Queue(tmp_path / "state") as queue:
+        gate = OperationGate(tmp_path / "lock", queue.has_uncertain)
+        for now in (NOW, replay.observed_at):
+            tick_hosts([host], {"claude": claude}, config(), queue, gate, now)
+        assert [intent.origin_key for intent in host.submitted] == [
+            recovery_key(TURN)
+        ] * 2
+
+
 def test_recovery_accepts_live_reads_completed_after_tick_started(tmp_path):
     from datetime import timedelta
 
@@ -149,7 +243,7 @@ def test_recovery_accepts_live_reads_completed_after_tick_started(tmp_path):
             NOW,
             clock=lambda: current,
         )
-        assert result == {host.instance_id: "Recovery recorded by host"}
+        assert result == {host.instance_id: "Claude retry sent in Conductor"}
         assert claude.activated == [ALTERNATE.id]
 
 

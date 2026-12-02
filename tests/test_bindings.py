@@ -81,9 +81,28 @@ def test_bound_codex_rejects_another_account_and_cannot_activate(tmp_path):
     binding = backend.binding()
     assert backend.active(binding.scope_id) == account.id
     assert not backend.can_activate(account)
-    assert backend.usage(account, binding).state == "ready"
+    reading = backend.usage(account, binding)
+    assert (reading.state, reading.five_hour_pct, reading.seven_day_pct) == (
+        "ready",
+        25.0,
+        None,
+    )
     assert backend.usage(account, replace(binding, profile="other")).state == "unknown"
     wrong = BoundCodexBackend(
         harness, profile, replace(account, backend_ref="other@example.invalid")
     )
     assert wrong.active(wrong.binding().scope_id) is None
+
+
+def test_codex_windows_map_to_five_hour_and_seven_day():
+    from ai_sub_switch.backends.codex import _window_percentages
+
+    assert _window_percentages(
+        {
+            "primary": {"usedPercent": 10, "windowDurationMins": 10080},
+            "secondary": {"usedPercent": 40, "windowDurationMins": 300},
+        }
+    ) == (40.0, 10.0)
+    assert _window_percentages(
+        {"primary": {"usedPercent": 5}, "secondary": {"usedPercent": 60}}
+    ) == (5.0, 60.0)

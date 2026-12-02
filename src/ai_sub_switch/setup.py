@@ -7,6 +7,124 @@ from pathlib import Path
 import tomlkit
 
 from .config import ConfigError, load_config
+from .domain import Config
+
+
+def codex_fallback_status(config: Config) -> dict[str, bool]:
+    accounts = [
+        account
+        for account in config.accounts
+        if account.provider == "codex" and account.enabled
+    ]
+    profiles = {
+        adapter.codex_profile
+        for adapter in config.adapters
+        if adapter.enabled and adapter.codex_profile
+    }
+    configured = (
+        len(accounts) == 1
+        and "@" in accounts[0].backend_ref
+        and not accounts[0].organization_id
+        and len(profiles) == 1
+        and any(
+            rule.source_provider == "claude"
+            and rule.destination_provider == "codex"
+            and rule.destination_account in (None, accounts[0].id)
+            and rule.target.model == "gpt-6.2-sol"
+            and rule.target.effort == "high"
+            for rule in config.mappings
+        )
+    )
+    return {"enabled": "codex" in config.handoff_consent, "configured": configured}
+
+
+def set_codex_fallback(
+    path: Path, enabled: bool, *, email: str = "", profile: str = "", models: str = ""
+) -> dict[str, bool]:
+    original = path.read_bytes()
+    document = tomlkit.parse(original.decode())
+    config = load_config(path)
+    if document["schema_version"] != 2:
+        raise ConfigError("Migrate Conductor recovery before configuring Codex")
+    if enabled and not codex_fallback_status(config)["configured"]:
+        email = email.strip()
+        profile_path = Path(profile.strip()).expanduser()
+        model_ids = tuple(dict.fromkeys(model.strip() for model in models.split(",")))
+        adapters = [row for row in document["adapters"] if row.get("enabled", True)]
+        if (
+            email.count("@") != 1
+            or not all(email.split("@"))
+            or any(letter.isspace() for letter in email)
+            or not profile_path.is_absolute()
+            or not profile_path.is_dir()
+            or any(
+                not model or any(letter.isspace() for letter in model)
+                for model in model_ids
+            )
+            or len(adapters) != 1
+        ):
+            raise ConfigError(
+                "Enter a subscription email, Codex profile and Claude models"
+            )
+        accounts = document["accounts"]
+        existing = [row for row in accounts if row["provider"] == "codex"]
+        if len(existing) > 1 or (existing and existing[0].get("organization_id")):
+            raise ConfigError("Only one Codex subscription account is supported")
+        if existing:
+            row = existing[0]
+            row["backend_ref"] = email
+            row["enabled"] = True
+        else:
+            row = tomlkit.table()
+            account_id = "codex"
+            while any(account["id"] == account_id for account in accounts):
+                account_id += "-fallback"
+            row.update(
+                id=account_id,
+                label="Codex",
+                provider="codex",
+                backend_ref=email,
+                enabled=True,
+            )
+            accounts.append(row)
+        account_id = row["id"]
+        if account_id not in document["order"]:
+            document["order"].append(account_id)
+        adapters[0]["codex_profile"] = str(profile_path)
+        if "mappings" not in document:
+            document["mappings"] = tomlkit.aot()
+        for model in model_ids:
+            mappings = document["mappings"]
+            match = next(
+                (
+                    rule
+                    for rule in mappings
+                    if rule["source_provider"] == "claude"
+                    and rule["source_model"] == model
+                    and rule["destination_provider"] == "codex"
+                    and rule.get("destination_account") == account_id
+                ),
+                None,
+            )
+            if match is None:
+                match = tomlkit.table()
+                match.update(
+                    source_provider="claude",
+                    source_model=model,
+                    destination_provider="codex",
+                    destination_account=account_id,
+                )
+                mappings.append(match)
+            match.update(target_model="gpt-6.2-sol", effort="high")
+    consent = [
+        provider
+        for provider in document.get("handoff_consent", [])
+        if provider != "codex"
+    ]
+    if enabled:
+        consent.append("codex")
+    document["handoff_consent"] = consent
+    return codex_fallback_status(_save_config(path, document, original))
 
 
 def import_accounts(path, accounts):
@@ -67,6 +185,22 @@ def import_accounts(path, accounts):
             row["organization_id"] = account.organization_id
         rows.append(row)
         order.append(account.id)
+    return _save_config(path, document, original)
+
+
+def rename_account(path: Path, account_id: str, label: str) -> None:
+    original = path.read_bytes()
+    document = tomlkit.parse(original.decode())
+    row = next(
+        (item for item in document["accounts"] if item["id"] == account_id), None
+    )
+    if row is None:
+        raise ConfigError("Unknown account")
+    row["label"] = label
+    _save_config(path, document, original)
+
+
+def _save_config(path, document, original):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".aisub-")
     try:

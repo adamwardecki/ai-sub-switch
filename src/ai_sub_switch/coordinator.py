@@ -180,6 +180,12 @@ def tick(
                 queue.transition(turn, "preparing", "attention", "Claude login changed")
                 return "Claude login changed before submission"
             if same_thread:
+                handoff.restart_retry(turn)
+                if queue.get("paused") == "1":
+                    queue.transition(turn, "preparing", "pending", "Recovery paused")
+                    return "Recovery paused"
+                if provider.active(claude) != target.id:
+                    raise RuntimeError("Claude login changed during restart")
                 cursor = conductor.retry_cursor(turn.session_id)
                 current = conductor.blocked(turn.session_id, since, turn.account_id)
                 if (
@@ -413,6 +419,20 @@ def tick_hosts(
     )
     try:
         with gate.acquire("host recovery"):
+            for intent in queue.unresolved():
+                host = hosts_by_id.get(intent.key.host_instance)
+                if host is None:
+                    continue
+                try:
+                    receipt = host.reconcile(intent)
+                    if receipt is not None and queue.reconcile_receipt(intent, receipt):
+                        reports[host.instance_id] = (
+                            "Claude retry sent in Conductor"
+                            if intent.candidate.action == "retry"
+                            else "Recovery recorded by host"
+                        )
+                except failures:
+                    reports[host.instance_id] = "Could not verify recovery receipt"
             for host in hosts:
                 try:
                     status = host.detect()
@@ -428,16 +448,6 @@ def tick_hosts(
                             queue.add(turn)
                 except failures:
                     reports[host.instance_id] = "Could not read host recovery state"
-            for intent in queue.unresolved():
-                host = hosts_by_id.get(intent.key.host_instance)
-                if host is None:
-                    continue
-                try:
-                    receipt = host.reconcile(intent)
-                    if receipt is not None and queue.reconcile_receipt(intent, receipt):
-                        reports[host.instance_id] = "Recovery recorded by host"
-                except failures:
-                    reports[host.instance_id] = "Could not verify recovery receipt"
             if queue.has_uncertain():
                 reports["recovery"] = "A previous recovery needs confirmation"
                 return reports
@@ -504,14 +514,36 @@ def tick_hosts(
                                 host.instance_id: "Shared login became busy",
                             }
                         _activate_bound(candidate.account, binding, backend)
+                        if candidate.account.provider == "claude":
+                            queue.record_active_login(
+                                candidate.account.id, clock() if clock else now
+                            )
+                    if candidate.action == "retry":
+                        if queue.get("paused") == "1":
+                            queue.hold_prepared_retry(
+                                intent, "Recovery paused before restarting Claude"
+                            )
+                            return {**reports, "recovery": "Recovery paused"}
+                        try:
+                            prepared = host.refresh_retry(intent)
+                        except failures:
+                            reason = "Claude restart could not be confirmed"
+                            queue.hold_prepared_retry(intent, reason)
+                            reports[host.instance_id] = reason
+                            continue
                     observed = host.binding(candidate.account)
                     if (
-                        observed is None
+                        prepared.intent_id != intent.id
+                        or observed is None
                         or not verify_binding(binding, observed)
                         or backend.active(binding.scope_id) != candidate.account.id
                         or queue.get("paused") == "1"
                         or not host.revalidate(turn)
                     ):
+                        if candidate.action == "retry":
+                            queue.hold_prepared_retry(
+                                intent, "Chat or Claude login changed before Retry"
+                            )
                         return {
                             **reports,
                             host.instance_id: "Recovery needs confirmation after preparation",
@@ -538,7 +570,11 @@ def tick_hosts(
                             **reports,
                             host.instance_id: "Submission is unconfirmed",
                         }
-                    reports[host.instance_id] = "Recovery recorded by host"
+                    reports[host.instance_id] = (
+                        "Claude retry sent in Conductor"
+                        if candidate.action == "retry"
+                        else "Recovery recorded by host"
+                    )
                 except HostWaiting as exc:
                     reports[host.instance_id] = str(exc)
                 except failures:

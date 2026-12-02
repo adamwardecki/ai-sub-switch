@@ -31,6 +31,8 @@ class Availability:
     resets_at: datetime | None
     observed_at: datetime
     reason: str
+    five_hour_pct: float | None = None
+    seven_day_pct: float | None = None
 
 
 @dataclass(frozen=True)

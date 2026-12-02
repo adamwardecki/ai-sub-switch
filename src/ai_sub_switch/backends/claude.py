@@ -29,6 +29,11 @@ def _timestamp(value):
     return None
 
 
+def _usage_percentage(window):
+    value = window.get("pct") if isinstance(window, dict) else None
+    return value if type(value) in (float, int) and 0 <= value <= 100 else None
+
+
 class Cswap:
     def __init__(self, executable, *, bundled=False):
         self.argv = (
@@ -202,8 +207,17 @@ class Cswap:
                 reset = max((value for value in resets if value), default=None)
             if row.get("disabled") or row.get("kind") == "api_key":
                 state = "unknown"
+
+            known_usage = usage if state in {"ready", "exhausted"} else {}
+
             result[account.id] = Availability(
-                account.id, state, reset, observed_at, status or ""
+                account.id,
+                state,
+                reset,
+                observed_at,
+                status or "",
+                _usage_percentage(known_usage.get("fiveHour")),
+                _usage_percentage(known_usage.get("sevenDay")),
             )
         return result
 

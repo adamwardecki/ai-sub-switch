@@ -55,6 +55,7 @@ class Environment:
         )
         self.handoff = SimpleNamespace(
             prepare_retry=lambda _: None,
+            restart_retry=lambda _: None,
             submit_retry=lambda t: self.sent.append(t.session_id),
         )
 
@@ -358,3 +359,35 @@ def test_helper_failure_is_not_reported_as_locked_desktop(tmp_path):
     with Queue(tmp_path / "state") as queue:
         result = env.cycle(queue)
         assert result["reports"]["one"] == "Helper response timed out"
+
+
+def test_restart_after_switch_before_retry(tmp_path):
+    env = Environment()
+    env.turns.pop("two")
+    steps = []
+    original = env.activate
+
+    def activate(target, accounts):
+        original(target, accounts)
+        steps.append("switch")
+
+    env.provider.activate = activate
+    env.handoff.restart_retry = lambda turn: steps.append("restart")
+    env.handoff.submit_retry = lambda turn: steps.append("retry")
+    with Queue(tmp_path / "state") as queue:
+        env.cycle(queue)
+    assert steps == ["switch", "restart", "retry"]
+
+
+def test_failed_restart_prevents_retry(tmp_path):
+    env = Environment()
+    env.turns.pop("two")
+
+    def restart(turn):
+        raise RuntimeError("Restart not confirmed")
+
+    env.handoff.restart_retry = restart
+    with Queue(tmp_path / "state") as queue:
+        env.cycle(queue)
+        assert queue.status()[0]["state"] == "attention"
+    assert env.sent == []

@@ -6,7 +6,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Thread
 from time import monotonic, sleep
@@ -187,6 +187,27 @@ class RuntimeSupervisor:
     def authorize(self) -> bool:
         status = self._start_helper().request(command="request-access")
         return status.get("accessibility_trusted") is True
+
+    @contextmanager
+    def edit_policy(self, config: Path):
+        # The monitor caches its policy. Stop it between ticks and keep the
+        # existing helper alive so a policy edit can resume recovery in place.
+        with OperationGate(self.state.parent / "operation.lock").acquire("policy edit"):
+            monitor = self.monitor
+            running = monitor is not None and monitor.poll() is None
+            if running:
+                self._stop(monitor)
+                self.monitor = None
+            try:
+                with OperationGate(self.state.parent / "live.lock").acquire(
+                    "policy edit"
+                ):
+                    yield
+            finally:
+                if running:
+                    self.start(
+                        config, standalone=monitor.args[1] == "app-monitor-standalone"
+                    )
 
     def start(self, config: Path, *, standalone: bool = False) -> None:
         if not self.paths.bundled:

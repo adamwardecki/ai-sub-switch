@@ -3,7 +3,7 @@
 import json
 import os
 import sqlite3
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -113,9 +113,18 @@ class Queue:
                 "INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (name, value)
             )
 
+    def record_active_login(self, account: str, observed_at: datetime) -> None:
+        with self.db:
+            self.db.executemany(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
+                (("active", account), ("account_since", observed_at.isoformat())),
+            )
+
     def add(self, turn: BlockedTurn) -> bool:
         key = recovery_key(turn)
         with self.db:
+            if origin := self.get(f"retry-origin:{encode_key(key)}"):
+                turn = replace(turn, origin_key=decode_key(origin))
             return (
                 self.db.execute(
                     "INSERT OR IGNORE INTO scoped_recovery(recovery_key,origin_key,payload) VALUES(?,?,?)",
@@ -170,6 +179,14 @@ class Queue:
             ).fetchone()[0]
             < 3
         )
+
+    def hold_prepared_retry(self, intent: RecoveryIntent, reason: str) -> None:
+        with self.db:
+            self.db.execute(
+                """UPDATE scoped_recovery SET state='attention', detail=?
+                   WHERE recovery_key=? AND intent_id=? AND state='preparing'""",
+                (reason, encode_key(intent.key), intent.id),
+            )
 
     def record_submission(
         self,
@@ -284,7 +301,7 @@ class Queue:
         ):
             return False
         with self.db:
-            return (
+            updated = (
                 self.db.execute(
                     """UPDATE scoped_recovery SET state='verified', detail=?
                    WHERE recovery_key=? AND intent_id=? AND candidate=? AND state='submitting'
@@ -299,3 +316,17 @@ class Queue:
                 ).rowcount
                 == 1
             )
+            if (
+                updated
+                and intent.candidate.action == "retry"
+                and receipt.destination_turn
+            ):
+                destination = replace(intent.key, turn_id=receipt.destination_turn)
+                self.db.execute(
+                    "INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
+                    (
+                        f"retry-origin:{encode_key(destination)}",
+                        encode_key(intent.origin_key),
+                    ),
+                )
+            return updated

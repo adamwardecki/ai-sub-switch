@@ -200,6 +200,10 @@ class Conductor:
         return self.retry_event(session, source_turn, cursor) is not None
 
     def retry_event(self, session, source_turn, cursor):
+        submission = self.retry_submission(session, source_turn, cursor)
+        return submission[0] if submission else None
+
+    def retry_submission(self, session, source_turn, cursor):
         with self._connect() as db:
             rows = db.execute(
                 """
@@ -226,11 +230,12 @@ class Conductor:
             return None
         return next(
             (
-                event_id
+                (event_id, event["turnId"])
                 for index, event, event_id in events
                 if index > cursor
                 and event.get("message") == original
-                and event.get("turnId") not in (None, source_turn)
+                and isinstance(event.get("turnId"), str)
+                and event["turnId"] not in ("", source_turn)
                 and event.get("resume") == session
                 and event.get("state") == "sent"
             ),

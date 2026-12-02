@@ -7,9 +7,11 @@ import subprocess
 from pathlib import Path
 from typing import BinaryIO
 
+from .adapters.conductor_codex import MANAGED_CODEX, verify_managed_executable
 from .app_supervisor import RuntimeSupervisor, bundled_helper_client, has_uncertain
 from .backends.claude import DefaultClaudeBackend
-from .config import load_config
+from .backends.codex import BoundCodexBackend
+from .config import ConfigError, load_config
 from .coordinator import switch_account
 from .enrollment import (
     EnrollmentUncertain,
@@ -23,7 +25,12 @@ from .menu_status import menu_status, set_menu_pause
 from .operations import BusyError, OperationGate
 from .providers import Cswap
 from .runtime import runtime_paths
-from .setup import import_accounts
+from .setup import (
+    codex_fallback_status,
+    import_accounts,
+    rename_account,
+    set_codex_fallback,
+)
 
 INPUT_LIMIT = 64 * 1024
 OUTPUT_LIMIT = 1024 * 1024
@@ -34,12 +41,15 @@ COMMANDS = frozenset(
         "accounts.list",
         "accounts.import",
         "accounts.activate",
+        "accounts.rename",
         "enrollment.preview",
         "enrollment.confirm",
         "quota.read",
         "pause",
         "resume",
         "config.validate",
+        "codex-fallback.get",
+        "codex-fallback.set",
         "recovery.status",
         "recovery.authorize",
         "recovery.start",
@@ -62,6 +72,27 @@ def _claude_backend() -> DefaultClaudeBackend:
     )
 
 
+def _codex_backend(config):
+    """The single configured Codex subscription, or None when not set up."""
+    accounts = [a for a in config.accounts if a.enabled and a.provider == "codex"]
+    profiles = {
+        adapter.codex_profile
+        for adapter in config.adapters
+        if adapter.enabled and adapter.codex_profile is not None
+    }
+    if len(accounts) != 1 or accounts[0].organization_id or len(profiles) != 1:
+        return None
+    try:
+        return BoundCodexBackend(
+            MANAGED_CODEX,
+            profiles.pop(),
+            accounts[0],
+            validate_executable=verify_managed_executable,
+        )
+    except (OSError, ValueError):
+        return None
+
+
 def _dispatch(
     command: str, args: dict, config: Path, state: Path, supervisor: RuntimeSupervisor
 ) -> dict:
@@ -75,6 +106,7 @@ def _dispatch(
         "diagnostics",
         "accounts.list",
         "recovery.status",
+        "codex-fallback.get",
     }:
         raise BusyError("An update check owns recovery")
     if command == "legacy.inspect":
@@ -136,18 +168,34 @@ def _dispatch(
     if command == "config.validate":
         load_config(config)
         return {"valid": True}
+    if command == "codex-fallback.get":
+        if not config.exists():
+            return {"enabled": False, "configured": False}
+        return codex_fallback_status(load_config(config))
+    if command == "codex-fallback.set":
+        with supervisor.edit_policy(config):
+            return set_codex_fallback(config, **args)
     if command == "quota.read":
         if not config.exists():
             return {"accounts": []}
-        accounts = tuple(
-            a for a in load_config(config).accounts if a.provider == "claude"
-        )
-        readings = _claude_backend().usage_many(accounts)
+        loaded = load_config(config)
+        accounts = tuple(a for a in loaded.accounts if a.provider == "claude")
+        readings = _claude_backend().usage_many(accounts) if accounts else {}
+        codex = _codex_backend(loaded)
+        if codex is not None:
+            try:
+                readings[codex.account.id] = codex.usage(codex.account, codex.binding())
+            except (OSError, ValueError, json.JSONDecodeError):
+                pass
+            accounts += (codex.account,)
         return {
             "accounts": [
                 {
+                    "id": account.id,
                     "label": account.label[:100],
                     "state": snapshot.state if snapshot else "unknown",
+                    "five_hour_pct": snapshot.five_hour_pct if snapshot else None,
+                    "seven_day_pct": snapshot.seven_day_pct if snapshot else None,
                     "resets_at": snapshot.resets_at.isoformat()
                     if snapshot and snapshot.resets_at
                     else None,
@@ -156,6 +204,9 @@ def _dispatch(
                 for snapshot in (readings.get(account.id),)
             ]
         }
+    if command == "accounts.rename":
+        with OperationGate(state.parent / "operation.lock").acquire("rename account"):
+            rename_account(config, args["account_id"], args["label"].strip())
 
     status = menu_status(config, state)
     if command in {"pause", "resume"}:
@@ -197,6 +248,17 @@ def _valid_args(command: str, args: object) -> bool:
         )
     if command == "maintenance.end":
         return args.keys() == {"lease"} and isinstance(args["lease"], str)
+    if command == "codex-fallback.set":
+        return type(args.get("enabled")) is bool and (
+            args.keys() == {"enabled"}
+            or (
+                args["enabled"]
+                and args.keys() == {"enabled", "email", "profile", "models"}
+                and all(
+                    isinstance(args[key], str) for key in ("email", "profile", "models")
+                )
+            )
+        )
     if command in {"recovery.start", "recovery.standalone", "legacy.migrate"}:
         return args == {"acknowledged": True} and args["acknowledged"] is True
     if command == "accounts.activate":
@@ -204,6 +266,14 @@ def _valid_args(command: str, args: object) -> bool:
             args.keys() == {"account_id", "acknowledged"}
             and isinstance(args["account_id"], str)
             and args["acknowledged"] is True
+        )
+    if command == "accounts.rename":
+        return (
+            args.keys() == {"account_id", "label"}
+            and isinstance(args["account_id"], str)
+            and isinstance(args["label"], str)
+            and 0 < len(args["label"].strip()) <= 100
+            and args["label"].strip().isprintable()
         )
     return not args
 
@@ -242,6 +312,10 @@ def _handle(
         return _response(id_, code="identity_changed")
     except EnrollmentUncertain:
         return _response(id_, code="uncertain")
+    except ConfigError:
+        if command == "codex-fallback.set":
+            return _response(id_, code="codex_setup_invalid")
+        return _response(id_, code="backend_failed")
     except (
         OSError,
         ValueError,

@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Darwin
 import HelperCore
+import OSLog
 import Security
 
 // Packaging probe: report the real process's trust without opening its
@@ -47,8 +48,18 @@ func response(_ request: Request, ledger: IntentLedger) throws -> [String: Any] 
                 "session_state":sessionState(), "front_conductor":verified,
                 "pid":getpid(), "app_path":Bundle.main.bundlePath, "continuation_protocol":2]
     }
-    if request.command == "prepare-retry" { try prepareRetry(request) }
-    else { try submitRetry(request, ledger: ledger) }
+    switch request.command {
+    case "prepare-retry": try prepareRetry(request)
+    case "restart-retry":
+        do {
+            try restartRetry(request)
+        } catch let reason as HelperError {
+            Logger(subsystem: "com.ai-sub-switch.helper", category: "restart")
+                .error("Claude restart held: \(reason.description, privacy: .public)")
+            throw reason
+        }
+    default: try submitRetry(request, ledger: ledger)
+    }
     return ["version":1, "ok":true]
 }
 

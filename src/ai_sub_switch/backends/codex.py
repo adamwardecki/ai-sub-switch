@@ -10,6 +10,22 @@ from ..contracts import Binding, verify_binding
 from ..domain import Account, Availability
 
 
+def _window_percentages(limits):
+    """Map Codex's primary/secondary windows to 5-hour and 7-day percentages."""
+    result = {}
+    for position, key in enumerate(("primary", "secondary")):
+        window = limits.get(key)
+        if not isinstance(window, dict):
+            continue
+        minutes = window.get("windowDurationMins")
+        if type(minutes) in (int, float):
+            name = "five_hour" if minutes <= 360 else "seven_day"
+        else:
+            name = ("five_hour", "seven_day")[position]
+        result.setdefault(name, float(window["usedPercent"]))
+    return result.get("five_hour"), result.get("seven_day")
+
+
 class Codex:
     def __init__(
         self, executable, *, environment=None, cwd=None, validate_executable=None
@@ -27,6 +43,7 @@ class Codex:
         from time import monotonic
 
         state, reset, email = "unknown", None, None
+        five_hour = seven_day = None
         if self.validate_executable is not None:
             self.validate_executable(Path(self.executable))
         with (
@@ -106,6 +123,7 @@ class Codex:
                             full = [w for w in windows if w["usedPercent"] >= 100]
                             allowed = reply.get("ordinaryUsageAllowed")
                             state = "exhausted" if full or allowed is False else "ready"
+                            five_hour, seven_day = _window_percentages(limits)
                             times = [
                                 w["resetsAt"]
                                 for w in full
@@ -124,7 +142,9 @@ class Codex:
                         process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         process.kill()
-        return email, Availability(account.id, state, reset, datetime.now(UTC), "")
+        return email, Availability(
+            account.id, state, reset, datetime.now(UTC), "", five_hour, seven_day
+        )
 
 
 class BoundCodexBackend:

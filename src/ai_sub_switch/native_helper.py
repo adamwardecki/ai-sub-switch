@@ -295,6 +295,9 @@ class NativeHandoff:
     def prepare_retry(self, turn):
         self._retry("prepare-retry", turn)
 
+    def restart_retry(self, turn):
+        self._retry("restart-retry", turn)
+
     def submit_retry(self, turn):
         self._retry("retry", turn)
 

@@ -126,6 +126,7 @@ def test_blocked_turn_resumes_once_after_unlock(tmp_path):
     )
     handoff = SimpleNamespace(
         prepare_retry=lambda _: calls.append("locate"),
+        restart_retry=lambda _: calls.append("restart"),
         submit_retry=lambda _: calls.append("retry"),
     )
     path = tmp_path / "state"
@@ -140,7 +141,7 @@ def test_blocked_turn_resumes_once_after_unlock(tmp_path):
     with Queue(path) as queue:
         tick(queue, config, "s", now, conductor, provider, desktop, handoff, True)
         tick(queue, config, "s", now, conductor, provider, desktop, handoff, True)
-        assert calls == ["locate", "b", "retry"]
+        assert calls == ["locate", "b", "restart", "retry"]
         assert queue.status()[0]["state"] == "verified"
 
 
