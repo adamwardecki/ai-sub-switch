@@ -99,3 +99,34 @@ def test_menu_control_never_creates_a_new_state_database(tmp_path):
     with pytest.raises(sqlite3.OperationalError):
         set_menu_pause(path, True)
     assert not path.exists()
+
+
+def test_menu_status_reports_a_stopped_helper_instead_of_missing_permission(tmp_path):
+    from ai_sub_switch.menu_status import menu_status
+
+    config = tmp_path / "config.toml"
+    config.write_text("""
+schema_version = 1
+order = ["a"]
+[[accounts]]
+id = "a"
+label = "Work"
+provider = "claude"
+backend_ref = "ref"
+""")
+    state = tmp_path / "state.sqlite3"
+    with Queue(state) as queue:
+        queue.set(
+            "monitor",
+            json.dumps(
+                {
+                    "heartbeat": datetime.now(UTC).isoformat(),
+                    "live": True,
+                    "accessibility_trusted": None,
+                    "helper_available": False,
+                }
+            ),
+        )
+    status = menu_status(config, state)
+    assert status["recovery"] == "helper_stopped"
+    assert status["accessibility"] is None

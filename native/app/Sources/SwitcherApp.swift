@@ -227,6 +227,7 @@ private struct Snapshot: Decodable, Sendable {
         case "observe_only": "Monitoring only"
         case "paused": "Recovery paused"
         case "stale": "Monitor hasn't checked in recently"
+        case "helper_stopped": "Recovery helper stopped. Restarting it… If this persists, quit and reopen the app."
         case "stopped": "Recovery monitor stopped"
         case "unconfigured": "No accounts configured"
         default: "Recovery status unavailable"
@@ -702,6 +703,7 @@ private struct AccountSettings: View {
     private struct RecoveryStatus: Decodable, Sendable {
         let owned_monitor: Bool
         let owned_helper: Bool
+        let helper_error: String?
     }
 
     private struct LegacyJobs: Decodable, Sendable {
@@ -814,6 +816,9 @@ private struct AccountSettings: View {
                 }
             }
             Section("Conductor recovery") {
+                if let helperError = recovery?.helper_error {
+                    Text(helperError).foregroundStyle(.red)
+                }
                 Toggle("Conductor uses the default Claude profile", isOn: $defaultProfile)
                     .disabled(recovery?.owned_monitor == true)
                 Toggle("Continue in Codex when Claude hits its limit", isOn: Binding(

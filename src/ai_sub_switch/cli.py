@@ -620,6 +620,12 @@ def print_status(queue, as_json):
 def print_background_accessibility(monitor):
     if not monitor or not monitor.get("live"):
         return
+    if monitor.get("helper_available") is False:
+        print(
+            f"Native helper: stopped (last check: {monitor['heartbeat']}); "
+            "the app restarts it automatically"
+        )
+        return
     trusted = monitor.get("accessibility_trusted")
     label = "allowed" if trusted else "denied" if trusted is False else "unknown"
     if monitor.get("helper_error"):

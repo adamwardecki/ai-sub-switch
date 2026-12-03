@@ -54,7 +54,12 @@ def menu_status(config_path: Path, state_path: Path) -> dict:
                 datetime.now(UTC) - datetime.fromisoformat(heartbeat)
             ).total_seconds()
             if 0 <= age < 120:
-                if monitor.get("live") is True:
+                if (
+                    monitor.get("live") is True
+                    and monitor.get("helper_available") is False
+                ):
+                    recovery = "helper_stopped"
+                elif monitor.get("live") is True:
                     recovery = "running"
                     trusted = monitor.get("accessibility_trusted")
                     accessibility = trusted if isinstance(trusted, bool) else None
