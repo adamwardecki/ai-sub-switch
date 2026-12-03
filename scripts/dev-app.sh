@@ -3,7 +3,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUTPUT="$ROOT/.context/app-dev"
+# Keep builds outside the worktree: archiving a workspace deletes it, and a
+# running app whose bundle is gone cannot restart its recovery helper.
+OUTPUT="${AISUB_DEV_OUTPUT:-$HOME/Applications/AI Subscription Switcher Dev}"
 BUNDLE_ID="com.ai-sub-switch.app"
 KEEP=2
 

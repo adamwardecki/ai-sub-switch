@@ -52,3 +52,23 @@ def test_doctor_distinguishes_terminal_from_background_permission(
     assert cli.main(["--state", str(path), "doctor"]) == 0
     output = capsys.readouterr().out
     assert "Native helper Accessibility: denied" in output
+
+
+def test_status_reports_a_stopped_helper_instead_of_denied_permission(tmp_path, capsys):
+    with Queue(tmp_path / "state") as queue:
+        queue.set(
+            "monitor",
+            json.dumps(
+                {
+                    "heartbeat": datetime.now(UTC).isoformat(),
+                    "live": True,
+                    "accessibility_trusted": None,
+                    "helper_available": False,
+                    "reports": {},
+                }
+            ),
+        )
+        cli.print_status(queue, False)
+    output = capsys.readouterr().out
+    assert "Native helper: stopped" in output
+    assert "denied" not in output and "authorize" not in output

@@ -49,7 +49,8 @@ scripts/dev-app.sh
 ```
 
 Builds an app signed with your Apple Development certificate (ad-hoc if none;
-recovery cannot start from an ad-hoc build) into `.context/app-dev/`, quits the running
+recovery cannot start from an ad-hoc build) into `~/Applications/AI Subscription Switcher Dev/`
+(override with `AISUB_DEV_OUTPUT`), quits the running
 SwitcherApp, opens the fresh build and keeps the two newest builds. Recovery starts automatically on launch when enabled in Settings.
 
 ## Working layout and open checks

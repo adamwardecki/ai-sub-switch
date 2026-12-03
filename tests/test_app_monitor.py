@@ -1,0 +1,84 @@
+from types import SimpleNamespace
+
+
+class _Desktop:
+    def __init__(self, states):
+        self.states = list(states)
+        self.state = self.states.pop(0)  # the heartbeat already read this
+        self.error = None
+
+    def status(self, fresh=False):
+        if fresh and self.states:
+            self.state = self.states.pop(0)
+        return self.state
+
+    def unlocked(self):
+        return self.state.get("session_state") == "unlocked"
+
+
+def _clock():
+    now = [0.0]
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+
+    return (lambda: now[0]), sleep, slept
+
+
+def _queue(pending, paused="0"):
+    return SimpleNamespace(
+        pending=lambda: ["turn"] * pending,
+        get=lambda key: paused if key == "paused" else None,
+    )
+
+
+BACKGROUND = {"session_state": "unlocked", "front_conductor": False}
+FRONT = {"session_state": "unlocked", "front_conductor": True}
+
+
+def test_pending_recovery_wakes_as_soon_as_conductor_is_focused():
+    from ai_sub_switch.app_monitor import pause_between_ticks
+
+    clock, sleep, slept = _clock()
+    desktop = _Desktop([BACKGROUND, BACKGROUND, FRONT])
+    pause_between_ticks(desktop, _queue(pending=3), sleep=sleep, clock=clock)
+    assert slept == [2, 2]
+
+
+def test_pending_recovery_still_ticks_at_the_normal_interval():
+    from ai_sub_switch.app_monitor import pause_between_ticks
+
+    clock, sleep, slept = _clock()
+    desktop = _Desktop([BACKGROUND] * 100)
+    pause_between_ticks(desktop, _queue(pending=1), sleep=sleep, clock=clock)
+    assert sum(slept) == 30 and set(slept) == {2}
+
+
+def test_conductor_already_in_front_does_not_cause_a_hot_loop():
+    from ai_sub_switch.app_monitor import pause_between_ticks
+
+    # A turn that stays pending while Conductor is focused (no capacity, or
+    # backing off) must not re-run the whole tick every two seconds.
+    clock, sleep, slept = _clock()
+    pause_between_ticks(
+        _Desktop([FRONT] * 100), _queue(pending=1), sleep=sleep, clock=clock
+    )
+    assert sum(slept) == 30
+
+
+def test_idle_or_paused_monitor_keeps_its_slow_cadence():
+    from ai_sub_switch.app_monitor import pause_between_ticks
+
+    for queue, state, expected in (
+        (_queue(pending=0), FRONT, [30]),
+        (_queue(pending=2, paused="1"), FRONT, [30]),
+        (_queue(pending=0), {"session_state": "locked"}, [10]),
+    ):
+        clock, sleep, slept = _clock()
+        pause_between_ticks(_Desktop([state]), queue, sleep=sleep, clock=clock)
+        assert slept == expected
+    clock, sleep, slept = _clock()
+    pause_between_ticks(None, _queue(pending=2), sleep=sleep, clock=clock)
+    assert slept == [30]

@@ -6,7 +6,7 @@ import subprocess
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 
 from .adapters.conductor import Conductor
 from .adapters.conductor_codex import MANAGED_CODEX, verify_managed_executable
@@ -55,6 +55,41 @@ def configured_codex(config, version):
         )
     except (OSError, ValueError):
         return None
+
+
+def _ready(desktop) -> bool:
+    state = desktop.status()
+    return (
+        state.get("session_state") == "unlocked"
+        and state.get("front_conductor") is True
+    )
+
+
+def pause_between_ticks(desktop, queue, *, sleep=sleep, clock=monotonic) -> None:
+    """Wait for the next tick, waking early when Conductor gains focus.
+
+    Recovery can only act while Conductor is the focused app. With a turn
+    waiting, poll the helper every two seconds so a brief switch to Conductor
+    is enough, and tick right away when it becomes ready.
+    """
+    if desktop is None:
+        sleep(30)
+        return
+    waiting = queue.get("paused") != "1" and bool(queue.pending())
+    if not waiting:
+        sleep(10 if not desktop.unlocked() else 30)
+        return
+    # Only a change to ready ends the wait early; staying ready must not turn
+    # a turn that cannot be submitted yet into a two-second loop.
+    was_ready = _ready(desktop)
+    deadline = clock() + 30
+    while clock() < deadline:
+        sleep(2)
+        desktop.status(fresh=True)
+        ready = _ready(desktop)
+        if ready and not was_ready:
+            return
+        was_ready = ready
 
 
 def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
@@ -117,15 +152,22 @@ def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
                 reports = tick_hosts(
                     hosts, providers, config, queue, gate, now, clock=clock
                 )
+            helper_available = None
+            trusted = None
+            if desktop:
+                desktop.status(fresh=True)
+                helper_available = desktop.error is None
+                trusted = desktop.trusted() if helper_available else None
             queue.set(
                 "monitor",
                 json.dumps(
                     {
                         "heartbeat": clock().isoformat(),
                         "live": True,
-                        "accessibility_trusted": desktop.trusted() if desktop else None,
+                        "accessibility_trusted": trusted,
+                        "helper_available": helper_available,
                         "reports": reports,
                     }
                 ),
             )
-            sleep(10 if desktop and not desktop.unlocked() else 30)
+            pause_between_ticks(desktop, queue)

@@ -6,9 +6,10 @@ import signal
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from pathlib import Path
-from threading import Thread
+from threading import Event, RLock, Thread
 from time import monotonic, sleep
 
 from .config import load_config
@@ -80,6 +81,9 @@ class RuntimeSupervisor:
             state.parent / "live.lock", lambda: has_uncertain(state)
         )
         self.maintenance_token: str | None = None
+        self.helper_error: str | None = None
+        # Serializes API requests with the helper watchdog thread.
+        self.lock = RLock()
 
     @staticmethod
     def spawn(command: tuple[str, ...]) -> subprocess.Popen:
@@ -115,6 +119,7 @@ class RuntimeSupervisor:
                 self._stop(self.helper)
             finally:
                 self.helper = None
+                self.helper_error = None
                 if self._ownership is not None:
                     self._ownership.__exit__(None, None, None)
                     self._ownership = None
@@ -141,10 +146,58 @@ class RuntimeSupervisor:
             if self.maintenance_token is not None:
                 self.end_maintenance(self.maintenance_token)
 
-    def status(self) -> dict[str, bool]:
+    def status(self) -> dict[str, bool | str | None]:
         helper_running = self.helper is not None and self.helper.poll() is None
         monitor_running = self.monitor is not None and self.monitor.poll() is None
-        return {"owned_helper": helper_running, "owned_monitor": monitor_running}
+        return {
+            "owned_helper": helper_running,
+            "owned_monitor": monitor_running,
+            "helper_error": self.helper_error,
+        }
+
+    def revive_helper(self) -> bool | None:
+        """Restart an owned helper that exited while its Conductor monitor runs.
+
+        Returns None when nothing needed restarting, True after a restart and
+        False when the restart failed and should be retried later.
+        """
+        with self.lock:
+            monitor_running = self.monitor is not None and self.monitor.poll() is None
+            if (
+                self.maintenance_token is not None
+                or not monitor_running
+                or self.helper is None  # standalone monitoring owns no helper
+                or self.helper.poll() is None
+            ):
+                return None
+            try:
+                # The monitor holds live.lock and this supervisor still holds the
+                # app-recovery lease, so neither is acquired again here.
+                self._launch_helper(bundled_helper_client(self.paths))
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                self.helper_error = (
+                    "The recovery helper stopped and could not restart. "
+                    "Quit and reopen AI Subscription Switcher."
+                )
+                return False
+            self.helper_error = None
+            return True
+
+    def watch(self, interval: float = 10.0) -> Callable[[], None]:
+        """Keep the owned helper alive in the background; returns a stop function."""
+        stopped = Event()
+
+        def loop() -> None:
+            delay = interval
+            while not stopped.wait(delay):
+                try:
+                    failed = self.revive_helper() is False
+                except Exception:  # noqa: BLE001 - the watchdog must outlive any failure
+                    failed = True
+                delay = min(delay * 2, 300.0) if failed else interval
+
+        Thread(target=loop, name="helper-watchdog", daemon=True).start()
+        return stopped.set
 
     def _start_helper(self) -> HelperClient:
         if not self.paths.bundled:
@@ -166,23 +219,25 @@ class RuntimeSupervisor:
         lease.__enter__()
         self._ownership = lease
         try:
-            self.helper = self.spawn(
-                (
-                    str(self.paths.helper_app / "Contents/MacOS" / EXECUTABLE),
-                    "--owned",
-                )
-            )
-            deadline = monotonic() + 5
-            while monotonic() < deadline and self.helper.poll() is None:
-                try:
-                    client.request(command="status")
-                    return client
-                except RuntimeError:
-                    sleep(0.15)
-            raise RuntimeError("Bundled native helper did not become ready")
+            return self._launch_helper(client)
         except BaseException:
             self.stop()
             raise
+
+    def _launch_helper(self, client: HelperClient) -> HelperClient:
+        self.helper = self.spawn(
+            (str(self.paths.helper_app / "Contents/MacOS" / EXECUTABLE), "--owned")
+        )
+        deadline = monotonic() + 5
+        while monotonic() < deadline and self.helper.poll() is None:
+            try:
+                client.request(command="status")
+                return client
+            except RuntimeError:
+                sleep(0.15)
+        # Leave the exited child in place so status and the watchdog see it.
+        self._stop(self.helper)
+        raise RuntimeError("Bundled native helper did not become ready")
 
     def authorize(self) -> bool:
         status = self._start_helper().request(command="request-access")

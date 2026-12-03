@@ -329,14 +329,16 @@ def _handle(
 
 def serve(source: BinaryIO, destination: BinaryIO, config: Path, state: Path) -> None:
     supervisor = RuntimeSupervisor(runtime_paths(), state)
+    stop_watching = supervisor.watch()
     try:
         while frame := source.readline(INPUT_LIMIT + 1):
             invalid_size = len(frame) > INPUT_LIMIT or not frame.endswith(b"\n")
-            reply = (
-                _response("", code="invalid_request")
-                if invalid_size
-                else _handle(frame, config, state, supervisor)
-            )
+            with supervisor.lock:
+                reply = (
+                    _response("", code="invalid_request")
+                    if invalid_size
+                    else _handle(frame, config, state, supervisor)
+                )
             payload = json.dumps(reply).encode() + b"\n"
             if len(payload) > OUTPUT_LIMIT:
                 payload = (
@@ -350,4 +352,6 @@ def serve(source: BinaryIO, destination: BinaryIO, config: Path, state: Path) ->
             if invalid_size:
                 break
     finally:
-        supervisor.close()
+        stop_watching()
+        with supervisor.lock:
+            supervisor.close()
