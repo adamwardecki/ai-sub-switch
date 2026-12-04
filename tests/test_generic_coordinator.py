@@ -193,9 +193,10 @@ def test_held_turn_is_released_once_the_chat_moves_on(tmp_path):
     host.moved_on = True
     run_tick(tmp_path, host, config(), claude, Backend())
     with Queue(tmp_path / "state") as queue:
-        assert queue.db.execute(
-            "SELECT state, detail FROM recovery"
-        ).fetchone() == ("cancelled", "The chat moved on after recovery was held")
+        assert queue.db.execute("SELECT state, detail FROM recovery").fetchone() == (
+            "cancelled",
+            "The chat moved on after recovery was held",
+        )
         assert not queue.pending()
     assert not host.submitted
 
