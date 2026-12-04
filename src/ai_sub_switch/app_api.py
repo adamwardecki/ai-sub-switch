@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from .adapters.conductor_codex import MANAGED_CODEX, verify_managed_executable
-from .app_supervisor import RuntimeSupervisor, bundled_helper_client, has_uncertain
+from .app_supervisor import RuntimeSupervisor, has_uncertain
 from .backends.claude import Cswap, DefaultClaudeBackend
 from .backends.codex import BoundCodexBackend
 from .config import ConfigError, load_config
@@ -20,13 +20,11 @@ from .enrollment import (
     confirm_enrollment,
     read_default_identity,
 )
-from .legacy_migration import LegacyMigration
 from .menu_status import menu_status, set_menu_pause
 from .operations import BusyError, OperationGate
 from .runtime import runtime_paths
 from .setup import (
     codex_fallback_status,
-    import_accounts,
     rename_account,
     set_codex_fallback,
 )
@@ -38,7 +36,6 @@ COMMANDS = frozenset(
         "status",
         "diagnostics",
         "accounts.list",
-        "accounts.import",
         "accounts.activate",
         "accounts.rename",
         "enrollment.preview",
@@ -54,8 +51,6 @@ COMMANDS = frozenset(
         "recovery.start",
         "recovery.standalone",
         "recovery.stop",
-        "legacy.inspect",
-        "legacy.migrate",
         "maintenance.begin",
         "maintenance.end",
     }
@@ -108,13 +103,6 @@ def _dispatch(
         "codex-fallback.get",
     }:
         raise BusyError("An update check owns recovery")
-    if command == "legacy.inspect":
-        return {"jobs": [job.label for job in LegacyMigration(Path.home()).inspect()]}
-    if command == "legacy.migrate":
-        if not supervisor.paths.bundled:
-            raise ValueError("Use the signed native app for migration")
-        bundled_helper_client(supervisor.paths)
-        return {"jobs": list(LegacyMigration(Path.home()).migrate(state.parent))}
     if command == "recovery.status":
         return supervisor.status()
     if command == "recovery.authorize":
@@ -132,15 +120,9 @@ def _dispatch(
             "organization": identity.organization,
             "fingerprint": identity.fingerprint,
         }
-    if command in {"accounts.import", "accounts.activate", "enrollment.confirm"}:
+    if command in {"accounts.activate", "enrollment.confirm"}:
         gate = OperationGate(state.parent / "live.lock", lambda: has_uncertain(state))
-        if command == "accounts.import":
-            with gate.acquire("account import"):
-                accounts = _claude_backend().enrolled()
-                if not accounts:
-                    raise LoginRequired("No Claude accounts enrolled")
-                import_accounts(config, accounts)
-        elif command == "accounts.activate":
+        if command == "accounts.activate":
             account = next(
                 (
                     item
@@ -258,7 +240,7 @@ def _valid_args(command: str, args: object) -> bool:
                 )
             )
         )
-    if command in {"recovery.start", "recovery.standalone", "legacy.migrate"}:
+    if command in {"recovery.start", "recovery.standalone"}:
         return args == {"acknowledged": True} and args["acknowledged"] is True
     if command == "accounts.activate":
         return (

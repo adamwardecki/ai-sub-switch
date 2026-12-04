@@ -34,6 +34,13 @@ def test_app_api_replies_to_multiple_frames_and_sanitizes_errors(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_app_api_no_longer_offers_migration_or_bulk_import_commands():
+    from ai_sub_switch.app_api import COMMANDS
+
+    removed = {"legacy.inspect", "legacy.migrate", "accounts.import"}
+    assert removed.isdisjoint(COMMANDS)
+
+
 def test_oversize_frame_does_not_run_later_commands(tmp_path):
     from ai_sub_switch.app_api import serve
 
