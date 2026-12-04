@@ -8,13 +8,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
-parser = argparse.ArgumentParser()
-parser.add_argument(
-    "--output", type=Path, default=Path("dist/AI Subscription Switcher Helper.app")
-)
-parser.add_argument("--arch", choices=("arm64", "x86_64"))
-parser.add_argument("--version", default="0.1.0")
-parser.add_argument("--build", default="1")
+parser = argparse.ArgumentParser(description="Internal: build the bundled helper")
+parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--arch", choices=("arm64",), required=True)
+parser.add_argument("--version", required=True)
+parser.add_argument("--build", required=True)
 mode = parser.add_mutually_exclusive_group(required=True)
 mode.add_argument("--identity", help="Certificate fingerprint or signing identity")
 mode.add_argument("--development", action="store_true", help="Ad-hoc bundle smoke only")
@@ -32,8 +30,7 @@ swift_build = [
     "-c",
     "release",
 ]
-if args.arch:
-    swift_build.extend(("--arch", args.arch))
+swift_build.extend(("--arch", args.arch))
 subprocess.run(swift_build, check=True)
 result = subprocess.run(
     [*swift_build, "--show-bin-path"], check=True, text=True, capture_output=True
