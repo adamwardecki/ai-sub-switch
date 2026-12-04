@@ -38,13 +38,12 @@ def main() -> int | None:
         serve(sys.stdin.buffer, sys.stdout.buffer, CONFIG_PATH, STATE_PATH)
         return 0
     if args in (["menu-status"], ["menu-pause"], ["menu-resume"]):
-        state_path = STATE_PATH
         try:
             if args != ["menu-status"]:
-                if not menu_status(CONFIG_PATH, state_path)["can_control"]:
+                if not menu_status(CONFIG_PATH, STATE_PATH)["can_control"]:
                     return 1
-                set_menu_pause(state_path, args == ["menu-pause"])
-            print(json.dumps(menu_status(CONFIG_PATH, state_path)))
+                set_menu_pause(STATE_PATH, args == ["menu-pause"])
+            print(json.dumps(menu_status(CONFIG_PATH, STATE_PATH)))
         except (OSError, ValueError, TypeError, sqlite3.Error):
             print("Could not read local switcher status.", file=sys.stderr)
             return 1
