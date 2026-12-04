@@ -2,7 +2,6 @@
 
 import json
 import os
-import sqlite3
 import ssl
 import sys
 from importlib.metadata import version
@@ -16,7 +15,6 @@ from ai_sub_switch.app_monitor import monitor
 from ai_sub_switch.app_supervisor import watch_parent_pipe
 from ai_sub_switch.backends.claude import Cswap
 from ai_sub_switch.cli import main as switcher_main
-from ai_sub_switch.menu_status import menu_status, set_menu_pause
 from ai_sub_switch.runtime import CONFIG_PATH, STATE_PATH
 
 
@@ -37,17 +35,6 @@ def main() -> int | None:
     if args == ["app-server"]:
         serve(sys.stdin.buffer, sys.stdout.buffer, CONFIG_PATH, STATE_PATH)
         return 0
-    if args in (["menu-status"], ["menu-pause"], ["menu-resume"]):
-        try:
-            if args != ["menu-status"]:
-                if not menu_status(CONFIG_PATH, STATE_PATH)["can_control"]:
-                    return 1
-                set_menu_pause(STATE_PATH, args == ["menu-pause"])
-            print(json.dumps(menu_status(CONFIG_PATH, STATE_PATH)))
-        except (OSError, ValueError, TypeError, sqlite3.Error):
-            print("Could not read local switcher status.", file=sys.stderr)
-            return 1
-        return 0
     if sys.argv[1:] == ["probe"]:
         if not ssl.create_default_context().get_ca_certs():
             raise RuntimeError("Frozen TLS trust store is empty")
@@ -62,7 +49,7 @@ def main() -> int | None:
         )
         return 0
     print(
-        "Usage: engine {cli | backend claude | app-server | menu-status | menu-pause | menu-resume | probe}",
+        "Usage: engine {cli | backend claude | app-server | app-monitor | app-monitor-standalone | probe}",
         file=sys.stderr,
     )
     return 2

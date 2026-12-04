@@ -26,7 +26,6 @@ requires-dist = [
     { name = "claude-swap", specifier = "==1.2.0" },
     { name = "tomlkit", specifier = "==0.13.3" },
 ]
-provides-extras = ["macos"]
 
 [package.metadata.requires-dev]
 build = [

@@ -9,17 +9,9 @@ identity = os.environ.get("AISUB_BUILD_IDENTITY")
 analysis = Analysis(
     [str(root / "packaging/engine_entry.py")],
     pathex=[str(root / "src")],
-    datas=[
-        (str(root / "examples/config.toml"), "ai_sub_switch"),
-        *copy_metadata("claude-swap"),
-    ],
+    datas=copy_metadata("claude-swap"),
     hiddenimports=["claude_swap.paths"],
 )
-# Give the examples template the same resource name as the source wheel.
-analysis.datas = [
-    ("ai_sub_switch/default-config.toml" if name == "ai_sub_switch/config.toml" else name, source, kind)
-    for name, source, kind in analysis.datas
-]
 archive = PYZ(analysis.pure)
 engine = EXE(
     archive, analysis.scripts, [],

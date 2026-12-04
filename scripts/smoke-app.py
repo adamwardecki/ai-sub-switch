@@ -83,6 +83,8 @@ def smoke(app: Path, architecture: str) -> None:
             "HOME": str(test_home),
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "LC_ALL": "en_US.UTF-8",
+            # The app resolves its home through Foundation, which ignores HOME.
+            "CFFIXED_USER_HOME": str(test_home),
         }
 
         def invoke(*args: str) -> str:
@@ -95,32 +97,24 @@ def smoke(app: Path, architecture: str) -> None:
             )
 
         with read_only_tree(copy):
-            config = str(test_home / "test config.toml")
             state = str(test_home / "test state.sqlite")
             assert "usage:" in invoke("cli", "--help")
-            invoke("cli", "--config", config, "init")
-            invoke("cli", "--config", config, "validate")
-            assert isinstance(
-                json.loads(invoke("cli", "--state", state, "status", "--json")), dict
-            )
+            assert "No recovery state yet" in invoke("cli", "--state", state, "status")
             listing = json.loads(invoke("backend", "claude", "list", "--json"))
             assert listing["schemaVersion"] == 1
             assert listing["accounts"] == []
-            menu = json.loads(invoke("menu-status"))
-            assert menu["version"] == 1
-            assert menu["recovery"] == "unconfigured"
-            assert menu["accounts"] == []
-            assert menu["can_control"] is False
-            assert not (
-                test_home / "Library/Application Support/ai-sub-switch"
-            ).exists()
-            invoke("cli", "init")
-            invoke("cli", "status", "--json")
-            assert json.loads(invoke("menu-status"))["can_control"] is True
-            assert json.loads(invoke("menu-pause"))["recovery"] == "paused"
+            config_path = test_home / ".config/ai-sub-switch/config.toml"
+            config_path.parent.mkdir(parents=True)
+            config_path.write_text(
+                'schema_version = 1\norder = ["a"]\n'
+                '[[accounts]]\nid = "a"\nprovider = "claude"\n'
+                'backend_ref = "fixture@example.invalid"\n'
+            )
+            invoke("cli", "pause")
             assert json.loads(invoke("cli", "status", "--json"))["paused"] is True
-            assert json.loads(invoke("menu-resume"))["recovery"] == "stopped"
+            invoke("cli", "resume")
             assert json.loads(invoke("cli", "status", "--json"))["paused"] is False
+            assert "Configuration: valid" in invoke("cli", "doctor")
             frames = [
                 {"id": str(index), "version": 1, "command": command, "args": {}}
                 for index, command in enumerate(("pause", "status", "resume", "status"))
