@@ -47,6 +47,20 @@ final class CoreTests: XCTestCase {
         try IntentLedger(path: path).record(try request())
         XCTAssertThrowsError(try IntentLedger(path: path).record(try request()))
     }
+    func testLedgerIsVersionOneAndRefusesOtherVersions() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("intents.sqlite").path
+        _ = try IntentLedger(path: path)
+        let created = try Database(path: path, readOnly: true)
+        XCTAssertEqual(try created.rows("PRAGMA user_version").first?["user_version"], "1")
+
+        let other = dir.appendingPathComponent("other.sqlite").path
+        XCTAssertTrue(FileManager.default.createFile(atPath: other, contents: nil, attributes: [.posixPermissions: 0o600]))
+        try Database(path: other, readOnly: false).execute("PRAGMA user_version=2")
+        XCTAssertThrowsError(try IntentLedger(path: other))
+    }
     func testSourceValidationRejectsStaleOrCancelledTurns() throws {
         let db = try Database(path: ":memory:", readOnly: false)
         try db.execute("CREATE TABLE workspaces(local_id TEXT,state TEXT)")

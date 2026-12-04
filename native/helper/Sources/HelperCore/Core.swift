@@ -152,7 +152,7 @@ public final class IntentLedger {
         db = try Database(path: path, readOnly: false)
         try transaction {
             let version = try db.rows("PRAGMA user_version").first?["user_version"]
-            guard version == "0" || version == "2" else { throw HelperError.refused("Unsupported helper ledger version") }
+            guard version == "0" || version == "1" else { throw HelperError.refused("Unsupported helper ledger version") }
             try db.execute("CREATE TABLE IF NOT EXISTS intents(session TEXT,turn TEXT,created REAL,PRIMARY KEY(session,turn))")
             try db.execute("""
                 CREATE TABLE IF NOT EXISTS continuations(
@@ -161,7 +161,7 @@ public final class IntentLedger {
                     destination TEXT UNIQUE, digest TEXT, phase TEXT NOT NULL
                 )
                 """)
-            try db.execute("PRAGMA user_version=2")
+            try db.execute("PRAGMA user_version=1")
         }
     }
     func transaction(_ operation: () throws -> Void) throws {
