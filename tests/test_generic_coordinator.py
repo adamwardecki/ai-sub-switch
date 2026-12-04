@@ -14,6 +14,9 @@ from test_capability_selection import (
 )
 
 from ai_sub_switch.contracts import Capabilities, PreparedAction, Receipt
+from ai_sub_switch.probe import Probe
+
+PROBES = {"detect": Probe(True), "retry": Probe(True), "codex": Probe(True)}
 
 
 class ObservingHost(Host):
@@ -331,9 +334,7 @@ def test_conductor_chat_settles_only_on_a_newer_turn_or_when_it_goes_away(
             "INSERT INTO session_messages VALUES (?, 'user', ?, '2026-01-01T00:00', '')",
             (TURN.session_id, TURN.turn_id),
         )
-    adapter = ConductorRetryAdapter(
-        TURN.host_instance, path, None, None, None, "0.100.0"
-    )
+    adapter = ConductorRetryAdapter(TURN.host_instance, path, None, None, None, PROBES)
     key = recovery_key(TURN)
 
     def update(sql, *args):
