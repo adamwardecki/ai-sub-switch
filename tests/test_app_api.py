@@ -1,5 +1,7 @@
 import json
+import re
 from io import BytesIO
+from pathlib import Path
 
 
 def test_app_api_replies_to_multiple_frames_and_sanitizes_errors(tmp_path):
@@ -39,6 +41,28 @@ def test_app_api_no_longer_offers_migration_or_bulk_import_commands():
 
     removed = {"legacy.inspect", "legacy.migrate", "accounts.import"}
     assert removed.isdisjoint(COMMANDS)
+
+
+def test_app_only_sends_commands_the_engine_offers():
+    from ai_sub_switch.app_api import COMMANDS
+
+    source = (
+        Path(__file__).parents[1] / "native/app/Sources/SwitcherApp.swift"
+    ).read_text()
+    body = re.search(
+        r"enum Command: String, Sendable \{(.*?)\n    \}", source, re.DOTALL
+    )
+    assert body
+    names = [
+        explicit or name
+        for name, explicit in re.findall(
+            r'^\s*case (\w+)(?: = "([^"]+)")?\s*$', body.group(1), re.MULTILINE
+        )
+    ]
+    assert names
+    cases = re.findall(r"^\s*case\b", body.group(1), re.MULTILINE)
+    assert len(cases) == len(names)
+    assert set(names) <= set(COMMANDS)
 
 
 def test_oversize_frame_does_not_run_later_commands(tmp_path):
