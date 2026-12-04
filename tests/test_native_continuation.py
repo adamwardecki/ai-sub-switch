@@ -108,7 +108,7 @@ def test_app_requires_saved_consent_and_an_explicit_codex_profile(
     profile.mkdir()
     config_path = tmp_path / "config.toml"
     config_path.write_text(f"""
-schema_version = 2
+schema_version = 1
 handoff_consent = ["codex"]
 order = ["codex"]
 

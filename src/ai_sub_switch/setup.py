@@ -44,12 +44,15 @@ def set_codex_fallback(
     original = path.read_bytes()
     document = tomlkit.parse(original.decode())
     config = load_config(path)
-    if document["schema_version"] != 2:
-        raise ConfigError("Migrate Conductor recovery before configuring Codex")
     if enabled and not codex_fallback_status(config)["configured"]:
         email = email.strip()
         profile_path = Path(profile.strip()).expanduser()
         model_ids = tuple(dict.fromkeys(model.strip() for model in models.split(",")))
+        if "adapters" not in document:
+            document["adapters"] = tomlkit.aot()
+            default = tomlkit.table()
+            default.update(id="conductor", kind="conductor")
+            document["adapters"].append(default)
         adapters = [row for row in document["adapters"] if row.get("enabled", True)]
         if (
             email.count("@") != 1

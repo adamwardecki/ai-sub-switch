@@ -131,7 +131,7 @@ def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path):
 
     config = tmp_path / "config.toml"
     config.write_text(
-        'schema_version = 2\norder = ["claude-a", "claude-b"]\n'
+        'schema_version = 1\norder = ["claude-a", "claude-b"]\n'
         '[[accounts]]\nid = "claude-a"\nprovider = "claude"\n'
         'label = "A"\nbackend_ref = "a"\n'
         '[[accounts]]\nid = "claude-b"\nprovider = "claude"\n'
