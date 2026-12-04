@@ -197,7 +197,7 @@ private struct Snapshot: Decodable, Sendable {
             case "login_required": "Sign in to Claude Code, then try again."
             case "identity_changed": "The active Claude login changed. Review it again."
             case "uncertain": "Check the previous recovery or enrollment before trying again."
-            case "codex_setup_invalid": "Check the Codex subscription email, profile folder, and Claude model IDs. Conductor recovery must be migrated first."
+            case "codex_setup_invalid": "Check the Codex subscription email, profile folder, and Claude model IDs."
             default: "Couldn’t complete the request. Check the local configuration."
             }
         }
