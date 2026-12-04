@@ -9,8 +9,9 @@ from pathlib import Path
 from time import monotonic, sleep
 
 from .adapters.conductor import Conductor, conductor_version
-from .adapters.conductor_codex import MANAGED_CODEX, verify_managed_executable
+from .adapters.conductor_codex import verify_managed_executable
 from .adapters.conductor_retry import ConductorRetryAdapter
+from .adapters.managed import managed_binary
 from .app_supervisor import bundled_helper_client
 from .backends.claude import Cswap, DefaultClaudeBackend
 from .backends.codex import BoundCodexBackend
@@ -47,7 +48,7 @@ def configured_codex(config, version):
         return None
     try:
         return BoundCodexBackend(
-            MANAGED_CODEX,
+            managed_binary("codex"),
             profiles.pop(),
             accounts[0],
             validate_executable=verify_managed_executable,

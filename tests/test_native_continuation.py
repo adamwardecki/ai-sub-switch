@@ -103,7 +103,7 @@ def test_app_requires_saved_consent_and_an_explicit_codex_profile(
 
     exe = tmp_path / "codex"
     exe.touch()
-    monkeypatch.setattr(app_monitor, "MANAGED_CODEX", exe)
+    monkeypatch.setattr(app_monitor, "managed_binary", lambda name: exe)
     profile = tmp_path / "profile"
     profile.mkdir()
     config_path = tmp_path / "config.toml"

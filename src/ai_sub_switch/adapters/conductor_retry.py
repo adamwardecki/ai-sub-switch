@@ -24,20 +24,15 @@ from ..errors import DesktopUnavailable
 from ..native_helper import NativeDesktop, NativeHandoff
 from ..queue import Queue
 from .conductor import Conductor
-from .conductor_codex import DATA, _verify_signature, verify_draft
+from .conductor_codex import verify_draft
+from .managed import DATA, verify_managed
 
 BEGINNING = datetime.min.replace(tzinfo=UTC)
 CODEX_TARGET = ModelChoice("codex", "gpt-6.2-sol", "high")
 
 
 def verify_default_claude_login(account) -> None:
-    executable = (DATA / "bin/claude").resolve(strict=True)
-    if (
-        executable.name != "claude"
-        or executable.parents[1] != (DATA / "agent-binaries/claude").resolve()
-    ):
-        raise ValueError("Unsupported managed Claude executable")
-    _verify_signature(executable, "com.anthropic.claude-code", "Q6L2SF6YDW")
+    executable = verify_managed("claude")
     home = Path.home()
     user = pwd.getpwuid(os.getuid()).pw_name
     result = subprocess.run(

@@ -7,7 +7,8 @@ import subprocess
 from pathlib import Path
 from typing import BinaryIO
 
-from .adapters.conductor_codex import MANAGED_CODEX, verify_managed_executable
+from .adapters.conductor_codex import verify_managed_executable
+from .adapters.managed import managed_binary
 from .app_supervisor import RuntimeSupervisor, has_uncertain
 from .backends.claude import Cswap, DefaultClaudeBackend
 from .backends.codex import BoundCodexBackend
@@ -78,7 +79,7 @@ def _codex_backend(config):
         return None
     try:
         return BoundCodexBackend(
-            MANAGED_CODEX,
+            managed_binary("codex"),
             profiles.pop(),
             accounts[0],
             validate_executable=verify_managed_executable,
