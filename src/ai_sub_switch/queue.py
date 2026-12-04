@@ -281,6 +281,39 @@ class Queue:
             )
         ]
 
+    def rows(self) -> list[dict[str, str]]:
+        result = []
+        for raw, state, detail in self.db.execute(
+            "SELECT recovery_key,state,detail FROM scoped_recovery ORDER BY rowid"
+        ):
+            key = decode_key(raw)
+            result.append(
+                {
+                    "host": key.host_instance,
+                    "workspace": key.workspace_id,
+                    "session": key.session_id,
+                    "turn": key.turn_id,
+                    "state": state,
+                    "detail": detail,
+                }
+            )
+        return result
+
+    def recheck(self, session_id: str) -> int:
+        moved = 0
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            held = self.db.execute(
+                "SELECT recovery_key FROM scoped_recovery WHERE state='attention' ORDER BY rowid"
+            ).fetchall()
+            for (raw,) in held:
+                if decode_key(raw).session_id == session_id:
+                    moved += self.db.execute(
+                        "UPDATE scoped_recovery SET state='pending', detail=? WHERE recovery_key=? AND state='attention'",
+                        ("Recheck requested", raw),
+                    ).rowcount
+        return moved
+
     def release(self, key: RecoveryKey, reason: str) -> bool:
         with self.db:
             return (

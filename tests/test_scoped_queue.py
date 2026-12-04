@@ -68,3 +68,47 @@ def test_attempt_limit_follows_chain_and_ignores_unsubmitted_preparations(tmp_pa
         assert queue.can_submit(original, NOW + timedelta(minutes=5))
         with pytest.raises(ValueError, match="pending"):
             queue.create_intent(turn, TARGET)
+
+
+def test_rows_lists_every_recovery_row_with_state(tmp_path):
+    from ai_sub_switch.queue import Queue
+
+    with Queue(tmp_path / "state") as queue:
+        assert queue.rows() == []
+        queue.add(TURN)
+        (row,) = queue.rows()
+        assert row == {
+            "host": TURN.host_instance,
+            "workspace": TURN.workspace_id,
+            "session": TURN.session_id,
+            "turn": TURN.turn_id,
+            "state": "pending",
+            "detail": "",
+        }
+
+
+def test_recheck_returns_only_held_rows_of_one_session_to_pending(tmp_path):
+    from ai_sub_switch.queue import Queue
+
+    other = replace(TURN, session_id="other-session", turn_id="other-turn")
+    with Queue(tmp_path / "state") as queue:
+        for turn in (TURN, other):
+            queue.add(turn)
+            queue.hold_prepared_retry(queue.create_intent(turn, TARGET), "held")
+        assert queue.recheck(TURN.session_id) == 1
+        by_session = {row["session"]: row for row in queue.rows()}
+        assert by_session[TURN.session_id]["state"] == "pending"
+        assert by_session[TURN.session_id]["detail"] == "Recheck requested"
+        assert by_session["other-session"]["state"] == "attention"
+        assert queue.recheck(TURN.session_id) == 0
+
+
+def test_recheck_never_moves_a_recorded_submission(tmp_path):
+    from ai_sub_switch.queue import Queue
+
+    with Queue(tmp_path / "state") as queue:
+        queue.add(TURN)
+        intent = queue.create_intent(TURN, TARGET)
+        assert queue.record_submission(intent, NOW)
+        assert queue.recheck(TURN.session_id) == 0
+        assert queue.rows()[0]["state"] == "submitting"
