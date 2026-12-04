@@ -73,35 +73,3 @@ def test_signature_verification_uses_a_textual_requirement(monkeypatch, tmp_path
     )
     verify_app(tmp_path / "helper.app", 'identifier "com.ai-sub-switch.helper"')
     assert commands[0][-2] == '=identifier "com.ai-sub-switch.helper"'
-
-
-def test_helper_has_its_own_launch_agent(monkeypatch, tmp_path):
-    from ai_sub_switch import native_helper
-
-    monkeypatch.setattr(native_helper, "APP", tmp_path / "Helper.app")
-    manager = native_helper.helper_manager()
-    assert manager.label == "com.ai-sub-switch.helper"
-    assert manager.command == [
-        str(tmp_path / "Helper.app/Contents/MacOS/RecoveryHelper")
-    ]
-    assert all("python" not in arg for arg in manager.command)
-
-
-def test_helper_startup_allows_launch_services_delay(monkeypatch):
-    from ai_sub_switch import native_helper
-
-    readings = iter([0, 10, 20])
-    calls = []
-
-    def request(**kwargs):
-        calls.append(kwargs)
-        if len(calls) < 3:
-            raise RuntimeError("LaunchServices still starting")
-        return {"ok": True}
-
-    monkeypatch.setattr(native_helper, "monotonic", lambda: next(readings))
-    monkeypatch.setattr(native_helper, "sleep", lambda _: None)
-    monkeypatch.setattr(
-        native_helper, "HelperClient", lambda: SimpleNamespace(request=request)
-    )
-    assert native_helper.wait_for_helper() == {"ok": True}

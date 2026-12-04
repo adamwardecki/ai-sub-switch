@@ -4,25 +4,19 @@ import ctypes
 import hashlib
 import json
 import os
-import plistlib
-import shutil
 import socket
 import struct
 import subprocess
-import tempfile
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic
 from uuid import UUID
 
 from .contracts import PreparedAction
 from .errors import DesktopUnavailable
 from .runtime import ROOT
-from .service import ServiceManager
 
-APP = Path.home() / "Applications/AI Subscription Switcher Helper.app"
 IDENTIFIER = "com.ai-sub-switch.helper"
 EXECUTABLE = "RecoveryHelper"
-BASE_REQUIREMENT = f'identifier "{IDENTIFIER}" and anchor apple generic'
 
 
 def decode_response(data, *, expected_version=1):
@@ -44,35 +38,6 @@ def decode_response(data, *, expected_version=1):
     return response
 
 
-def inspect_app(app):
-    with (app / "Contents/Info.plist").open("rb") as stream:
-        info = plistlib.load(stream)
-    if (
-        info.get("CFBundleIdentifier") != IDENTIFIER
-        or info.get("CFBundleExecutable") != EXECUTABLE
-    ):
-        raise RuntimeError("This is not the AI Subscription Switcher Helper app")
-    verify_app(app, BASE_REQUIREMENT)
-    result = subprocess.run(
-        ["/usr/bin/codesign", "-d", "-r-", str(app)],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=15,
-    )
-    requirement = next(
-        (
-            line.removeprefix("designated => ")
-            for line in (result.stdout + "\n" + result.stderr).splitlines()
-            if line.startswith("designated => ")
-        ),
-        None,
-    )
-    if not requirement:
-        raise RuntimeError("Cannot determine the helper's signing identity")
-    return requirement
-
-
 def verify_app(app, requirement):
     subprocess.run(
         [
@@ -90,95 +55,10 @@ def verify_app(app, requirement):
     )
 
 
-def helper_manager():
-    return ServiceManager([str(APP / "Contents/MacOS" / EXECUTABLE)], label=IDENTIFIER)
-
-
-def installed_requirement():
-    with (ROOT / "helper-install.json").open() as stream:
-        data = json.load(stream)
-    requirement = data.get("requirement")
-    if not isinstance(requirement, str) or not requirement:
-        raise RuntimeError("Helper installation has no signing identity")
-    return requirement
-
-
-def start_helper():
-    try:
-        verify_app(APP, installed_requirement())
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(
-            "Install the signed helper with aisub helper install APP_PATH"
-        ) from exc
-    helper_manager().start()
-    wait_for_helper()
-
-
-def wait_for_helper():
-    deadline = monotonic() + 30
-    while True:
-        try:
-            return HelperClient().request(command="status")
-        except (RuntimeError, OSError, subprocess.SubprocessError):
-            if monotonic() >= deadline:
-                raise RuntimeError(
-                    "Native helper did not become ready; inspect aisub helper status"
-                ) from None
-            sleep(0.2)
-
-
-def install_helper(source):
-    source = source.expanduser().resolve()
-    requirement = inspect_app(source)
-    ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
-    APP.parent.mkdir(parents=True, exist_ok=True)
-    if source == APP.resolve():
-        raise RuntimeError("Choose the built helper app, not the installed copy")
-    manager = helper_manager()
-    was_loaded = manager.health()["loaded"]
-    with tempfile.TemporaryDirectory(
-        prefix=".aisub-helper-", dir=APP.parent
-    ) as temporary:
-        staged = Path(temporary) / APP.name
-        shutil.copytree(source, staged, symlinks=True)
-        verify_app(staged, requirement)
-        if APP.exists():
-            inspect_app(APP)
-        manager.stop()
-        backup = Path(temporary) / "previous.app"
-        manifest = ROOT / "helper-install.json"
-        original = manifest.read_bytes() if manifest.exists() else None
-        if APP.exists():
-            # Refuse to replace an unrelated application at this path.
-            inspect_app(APP)
-            APP.rename(backup)
-        try:
-            staged.rename(APP)
-            fd, name = tempfile.mkstemp(prefix=".helper-install-", dir=ROOT)
-            with os.fdopen(fd, "w") as stream:
-                json.dump({"requirement": requirement}, stream)
-            os.replace(name, manifest)
-            manager.start()
-            wait_for_helper()
-        except Exception:
-            manager.stop()
-            if APP.exists():
-                shutil.rmtree(APP)
-            if backup.exists():
-                backup.rename(APP)
-            if original is not None:
-                manifest.write_bytes(original)
-            else:
-                manifest.unlink(missing_ok=True)
-            if was_loaded:
-                manager.start()
-            raise
-
-
 class HelperClient:
-    def __init__(self, *, app=None, requirement=None):
+    def __init__(self, *, app: Path, requirement: str):
         self.path = ROOT / "helper.sock"
-        self.app = app or APP
+        self.app = app
         self.requirement = requirement
 
     def _verify_peer(self, connection):
@@ -192,7 +72,7 @@ class HelperClient:
         executable = Path(os.fsdecode(buffer.value))
         if executable.resolve() != (self.app / "Contents/MacOS" / EXECUTABLE).resolve():
             raise RuntimeError("Refusing a response from an unexpected helper process")
-        verify_app(self.app, self.requirement or installed_requirement())
+        verify_app(self.app, self.requirement)
 
     def request(self, **payload):
         version = payload.pop("version", 1)
@@ -222,13 +102,13 @@ class HelperClient:
                 return decode_response(response[:-1], expected_version=version)
         except OSError as exc:
             raise RuntimeError(
-                "Native helper is unavailable; run aisub helper start and aisub helper status"
+                "Native helper is unavailable; start recovery in the app"
             ) from exc
 
 
 class NativeDesktop:
-    def __init__(self, client=None):
-        self.client = client or HelperClient()
+    def __init__(self, client):
+        self.client = client
         self.error = None
         self._cached = {}
         self._until = 0
@@ -266,7 +146,7 @@ class NativeDesktop:
             raise DesktopUnavailable("Waiting for an unlocked desktop")
         if not self.trusted():
             raise DesktopUnavailable(
-                "Grant Accessibility to AI Subscription Switcher Helper; run aisub helper authorize"
+                "Grant Accessibility to AI Subscription Switcher Helper in the app's Settings"
             )
 
     def front(self):

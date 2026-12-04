@@ -14,10 +14,9 @@ from time import monotonic, sleep
 
 from .config import load_config
 from .native_helper import EXECUTABLE, IDENTIFIER, HelperClient, verify_app
-from .operations import BusyError, OperationGate
+from .operations import OperationGate
 from .queue import Queue
 from .runtime import RuntimePaths
-from .service import LABEL, ServiceManager
 
 
 def watch_parent_pipe() -> None:
@@ -201,11 +200,6 @@ class RuntimeSupervisor:
     def _start_helper(self) -> HelperClient:
         if not self.paths.bundled:
             raise RuntimeError("Recovery requires a signed app")
-        if any(
-            ServiceManager([], label=label).health()["loaded"]
-            for label in (LABEL, IDENTIFIER)
-        ):
-            raise BusyError("A legacy service is running")
         client = bundled_helper_client(self.paths)
         if self.helper is not None and self.helper.poll() is None:
             return client
@@ -272,8 +266,6 @@ class RuntimeSupervisor:
         if self.monitor is not None and self.monitor.poll() is None:
             return
         if standalone:
-            if ServiceManager([], label=LABEL).health()["loaded"]:
-                raise BusyError("A legacy service is running")
             if self._ownership is None:
                 lease = self.owner.acquire("standalone monitoring")
                 lease.__enter__()
