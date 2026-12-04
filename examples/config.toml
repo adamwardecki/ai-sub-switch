@@ -1,49 +1,35 @@
 schema_version = 1
 order = ["claude-a", "claude-b", "codex"]
+handoff_consent = ["codex"]
+
+[[adapters]]
+id = "conductor"
+kind = "conductor"
+database = "~/Library/Application Support/com.conductor.app/conductor.db"
+codex_profile = "~/.codex"
 
 [[accounts]]
 id = "claude-a"
 label = "Claude A"
 provider = "claude"
-backend_ref = "claude-a"
+backend_ref = "a@example.com"
 
 [[accounts]]
 id = "claude-b"
 label = "Claude B"
 provider = "claude"
-backend_ref = "claude-b"
+backend_ref = "b@example.com"
 
 [[accounts]]
 id = "codex"
-label = "OpenAI"
+label = "Codex"
 provider = "codex"
-backend_ref = "current"
-
-# These suggestions use models observed in Conductor 0.96.0.
-[[mappings]]
-source_provider = "claude"
-source_model = "sonnet-5-5-1m"
-destination_provider = "codex"
-target_model = "gpt-6.2-sol"
-effort = "high"
-
-[[mappings]]
-source_provider = "codex"
-source_model = "gpt-6.2-sol"
-destination_provider = "claude"
-target_model = "sonnet-5-5-1m"
-effort = "high"
+backend_ref = "codex@example.com"
 
 [[mappings]]
 source_provider = "claude"
 source_model = "opus-5-5-1m"
 destination_provider = "codex"
-target_model = "gpt-6.2-sol"
-effort = "high"
-
-[[mappings]]
-source_provider = "claude"
-source_model = "sonnet-5-1m"
-destination_provider = "codex"
+destination_account = "codex"
 target_model = "gpt-6.2-sol"
 effort = "high"

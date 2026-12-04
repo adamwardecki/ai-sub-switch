@@ -1,6 +1,4 @@
-import os
 import tomllib
-from importlib.resources import files
 from pathlib import Path
 
 from .domain import Account, AdapterConfig, Config, ModelChoice, ModelMapping
@@ -107,6 +105,50 @@ def _mapping(value: object, accounts: dict[str, Account]) -> ModelMapping:
     )
 
 
+DEFAULT_DATABASE = "~/Library/Application Support/com.conductor.app/conductor.db"
+
+
+def _adapters(data: dict, path: Path) -> tuple[AdapterConfig, ...]:
+    def resolve_db(value: object) -> Path:
+        database = Path(_string(value, "adapter.database")).expanduser()
+        return database if database.is_absolute() else path.parent / database
+
+    if "adapters" not in data:
+        return (AdapterConfig("conductor", "conductor", resolve_db(DEFAULT_DATABASE)),)
+    adapters = []
+    seen = set()
+    for item in _list(data["adapters"], "adapters"):
+        row = _table(
+            item, {"id", "kind", "database", "enabled", "codex_profile"}, "adapter"
+        )
+        instance = _string(row.get("id"), "adapter.id")
+        enabled = row.get("enabled", True)
+        if (
+            instance in seen
+            or row.get("kind") != "conductor"
+            or type(enabled) is not bool
+        ):
+            raise ConfigError("Invalid or duplicate adapter")
+        profile = (
+            Path(_string(row["codex_profile"], "adapter.codex_profile")).expanduser()
+            if "codex_profile" in row
+            else None
+        )
+        if profile is not None and not profile.is_absolute():
+            raise ConfigError("adapter.codex_profile must be an absolute path")
+        adapters.append(
+            AdapterConfig(
+                instance,
+                "conductor",
+                resolve_db(row.get("database", DEFAULT_DATABASE)),
+                enabled,
+                profile,
+            )
+        )
+        seen.add(instance)
+    return tuple(adapters)
+
+
 def load_config(path: Path) -> Config:
     try:
         with path.open("rb") as stream:
@@ -115,13 +157,18 @@ def load_config(path: Path) -> Config:
         raise ConfigError(f"Could not load configuration: {exc}") from exc
 
     version = data.get("schema_version")
-    if type(version) is not int or version not in (1, 2):
+    if type(version) is not int or version != 1:
         raise ConfigError("Unsupported configuration schema version")
-    fields = {"schema_version", "order", "accounts", "mappings"}
     _table(
         data,
-        fields
-        | ({"conductor_db"} if version == 1 else {"adapters", "handoff_consent"}),
+        {
+            "schema_version",
+            "order",
+            "accounts",
+            "mappings",
+            "adapters",
+            "handoff_consent",
+        },
         "configuration",
     )
 
@@ -154,74 +201,19 @@ def load_config(path: Path) -> Config:
             raise ConfigError("duplicate model mapping")
         mappings[key] = mapping
 
-    default_db = "~/Library/Application Support/com.conductor.app/conductor.db"
-
-    def resolve_db(value: object) -> Path:
-        database = Path(_string(value, "conductor_db")).expanduser()
-        return database if database.is_absolute() else path.parent / database
-
-    if version == 1:
-        database = resolve_db(data.get("conductor_db", default_db))
-        return Config(
-            tuple(accounts.values()), order, tuple(mappings.values()), database
-        )
-
-    adapters = []
-    seen = set()
-    for item in _list(data.get("adapters", []), "adapters"):
-        row = _table(
-            item, {"id", "kind", "database", "enabled", "codex_profile"}, "adapter"
-        )
-        instance = _string(row.get("id"), "adapter.id")
-        enabled = row.get("enabled", True)
-        if (
-            instance in seen
-            or row.get("kind") != "conductor"
-            or type(enabled) is not bool
-        ):
-            raise ConfigError("Invalid or duplicate adapter")
-        profile = (
-            Path(_string(row["codex_profile"], "adapter.codex_profile")).expanduser()
-            if "codex_profile" in row
-            else None
-        )
-        if profile is not None and not profile.is_absolute():
-            raise ConfigError("adapter.codex_profile must be an absolute path")
-        adapters.append(
-            AdapterConfig(
-                instance, "conductor", resolve_db(row.get("database")), enabled, profile
-            )
-        )
-        seen.add(instance)
     consent = frozenset(
         _string(value, "handoff_consent entry")
         for value in _list(data.get("handoff_consent", []), "handoff_consent")
     )
     if consent - PROVIDERS:
         raise ConfigError("Unsupported provider in handoff consent")
-    database = adapters[0].database if adapters else resolve_db(default_db)
+    adapters = _adapters(data, path)
+    database = adapters[0].database if adapters else Path(DEFAULT_DATABASE).expanduser()
     return Config(
         tuple(accounts.values()),
         order,
         tuple(mappings.values()),
         database,
         consent,
-        tuple(adapters),
+        adapters,
     )
-
-
-def init_config(path: Path) -> None:
-    resource = files("ai_sub_switch").joinpath("default-config.toml")
-    if resource.is_file():
-        template = resource.read_bytes()
-    else:
-        template = (
-            Path(__file__).resolve().parents[2] / "examples/config.toml"
-        ).read_bytes()
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        raise ConfigError(f"Configuration already exists: {path}") from None
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(template)

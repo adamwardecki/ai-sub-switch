@@ -180,3 +180,24 @@ def test_ambiguous_legacy_organization_import_preserves_config(tmp_path):
     with pytest.raises(ConfigError, match="Ambiguous organization"):
         import_accounts(path, accounts)
     assert path.read_bytes() == original
+
+
+def test_codex_setup_creates_the_default_conductor_adapter(tmp_path):
+    from ai_sub_switch.config import load_config
+    from ai_sub_switch.setup import set_codex_fallback
+
+    path = tmp_path / "config.toml"
+    path.write_text(
+        'schema_version = 1\norder = ["a"]\n'
+        '[[accounts]]\nid = "a"\nprovider = "claude"\nbackend_ref = "a@x"\n'
+    )
+    status = set_codex_fallback(
+        path,
+        True,
+        email="codex@example.com",
+        profile=str(tmp_path),
+        models="opus",
+    )
+    assert status == {"enabled": True, "configured": True}
+    (adapter,) = load_config(path).adapters
+    assert adapter.codex_profile == tmp_path
