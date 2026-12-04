@@ -5,3 +5,5 @@ __pycache__/
 dist/
 native/helper/.build/
 .tools/
+# The factory's agents work here (agent-factory)
+.factory/
