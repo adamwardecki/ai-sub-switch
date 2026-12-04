@@ -5,6 +5,14 @@ import HelperCore
 
 private let draftsURL = URL(fileURLWithPath: conductorDatabase)
     .deletingLastPathComponent().appendingPathComponent("local-storage.subsystem.composer-drafts.json")
+private let catalogURL = URL(fileURLWithPath: conductorDatabase)
+    .deletingLastPathComponent().appendingPathComponent("local-storage.subsystem.model-catalog-cache-v1.json")
+
+/// Resolve the requested Codex model in Conductor's own catalog; unknown ids are refused.
+private func codexTarget(_ request: ContinuationRequest) throws -> CodexTarget {
+    try CodexCatalog(data: Data(contentsOf: catalogURL))
+        .target(model: request.targetModel, effort: request.targetEffort)
+}
 private let composerLabel = "What do you want to work on?"
 private let modelSearch = "Search models"
 
@@ -269,7 +277,8 @@ func restartRetry(_ request: Request) throws {
 }
 
 private func sendControl(_ request: ContinuationRequest, ui: ChatUI, title: String) throws -> Node {
-    _ = try ui.one { $0.role == "AXPopUpButton" && $0.title == ContinuationRequest.composerLabel }
+    let composerLabel = try codexTarget(request).composerLabel
+    _ = try ui.one { $0.role == "AXPopUpButton" && $0.title == composerLabel }
     let attachment = try ui.one { $0.role == "AXButton" && $0.title.hasPrefix("Remove ") }
     let transcriptLabel = "Transcript of \(title).md"
     guard attachment.title == "Remove \(transcriptLabel)"
@@ -350,8 +359,7 @@ private func verifiedLaunch(_ witness: ContinuationWitness, conductor: pid_t) th
 }
 
 func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) throws -> String {
-    guard Bundle(url: conductorPath)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == "0.100.0"
-    else { throw HelperError.refused("Unsupported Conductor continuation version") }
+    let target = try codexTarget(request)
     let source = request.source
     _ = try verifySource(request)
     try openRecoveryChat(source)
@@ -384,13 +392,13 @@ func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) t
         }
         return hasFocus(field, pid: initial.pid) ? field : nil
     }
-    try typeFixedText("GPT-6.2 Sol", into: search, pid: initial.pid)
+    try typeFixedText(target.searchText, into: search, pid: initial.pid)
     let option = try poll(seconds: 3) {
         let ui = try chatUI(workspace: source.workspace, pid: initial.pid)
         try requireChat(ui, source.session)
         _ = try ui.one { $0.role == "AXTextField" && $0.title == modelSearch }
         return try? ui.one {
-            ContinuationRequest.matchesPickerOption(role: $0.role, title: $0.title)
+            target.matchesPickerOption(role: $0.role, title: $0.title)
                 && (attribute($0.element, kAXEnabledAttribute as String) as? Bool ?? true)
         }
     }
@@ -461,9 +469,8 @@ func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) t
 }
 
 func sendContinuation(_ request: ContinuationRequest, ledger: IntentLedger) throws {
-    guard Bundle(url: conductorPath)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == "0.100.0",
-          let destination = request.destination, let witness = request.witness
-    else { throw HelperError.refused("Unsupported Conductor continuation or missing destination") }
+    guard let destination = request.destination, let witness = request.witness
+    else { throw HelperError.refused("Missing continuation destination") }
     let title = try verifySource(request)
     try validateContinuationDestination(request, destination: destination, db: database())
     let ui = try chatUI(workspace: request.source.workspace)
