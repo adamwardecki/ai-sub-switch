@@ -166,7 +166,7 @@ def test_activation_resolves_the_exact_organization(monkeypatch):
     assert commands[1] == ["/bundled/cswap", "switch", "2", "--json"]
 
 
-def test_ambiguous_legacy_organization_import_preserves_config(tmp_path):
+def test_ambiguous_organization_import_preserves_config(tmp_path):
     from ai_sub_switch.config import ConfigError
     from ai_sub_switch.setup import import_accounts
 

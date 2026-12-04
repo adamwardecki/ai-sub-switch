@@ -10,7 +10,7 @@ from ai_sub_switch.queue import Queue
 from ai_sub_switch.runtime import RuntimePaths
 
 
-def test_update_lease_excludes_legacy_and_app_recovery(tmp_path):
+def test_update_lease_excludes_app_recovery(tmp_path):
     state = tmp_path / "state"
     with Queue(state):
         pass

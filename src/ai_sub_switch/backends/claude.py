@@ -133,7 +133,7 @@ class Cswap:
         cswap 1.2.0 status reads these same files, then fetches quota data.
         Recovery preconditions must not wait on that network request. Keep
         path resolution in the pinned package (including custom profiles).
-        This reads no credential store and never migrates or writes metadata.
+        This reads no credential store and writes no metadata.
         """
         from claude_swap.paths import get_backup_root, get_global_config_path
 
