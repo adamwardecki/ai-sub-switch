@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "roles": {
+    "queue": [
+      "adamwardecki"
+    ]
+  },
+  "toolchain": {
+    "python": "3.12"
+  },
+  "commands": {
+    "install": "python -m venv .tools && .tools/bin/pip install -q uv==0.11.7 && .tools/bin/uv sync --locked",
+    "test": ".tools/bin/uv run --locked pytest -q",
+    "lint": ".tools/bin/uv run --locked ruff check src tests"
+  }
+}
