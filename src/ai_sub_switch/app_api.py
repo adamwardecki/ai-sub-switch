@@ -256,6 +256,11 @@ def _valid_args(command: str, args: object) -> bool:
             args.keys() == {"enabled"}
             or (
                 args["enabled"]
+                and args.keys() == {"enabled", "model"}
+                and isinstance(args["model"], str)
+            )
+            or (
+                args["enabled"]
                 and args.keys() == {"enabled", "email", "profile", "models", "model"}
                 and all(
                     isinstance(args[key], str)

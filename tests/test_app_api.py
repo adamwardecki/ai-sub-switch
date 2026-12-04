@@ -220,3 +220,6 @@ def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path, monke
     disabled = load_config(config)
     assert disabled.order == saved.order and disabled.mappings == saved.mappings
     assert request("codex-fallback.set", enabled=True)["data"]["enabled"] is True
+    changed = request("codex-fallback.set", enabled=True, model="gpt-6.2-sol")
+    assert changed["data"]["model"] == "gpt-6.2-sol"
+    assert request("codex-fallback.set", enabled=False, model="gpt-5.5")["ok"] is False
