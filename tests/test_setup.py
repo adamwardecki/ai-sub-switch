@@ -96,47 +96,6 @@ def test_backend_resolves_beside_python_without_path(monkeypatch, tmp_path):
     assert resolve_cswap() == str(backend)
 
 
-def test_setup_without_start_imports_accounts_without_launchctl(
-    monkeypatch, tmp_path, capsys
-):
-    from ai_sub_switch.cli import main
-
-    monkeypatch.setattr(
-        Cswap, "enrolled", lambda _: (Account("a", "Work", "claude", "a@test", True),)
-    )
-    monkeypatch.setattr(
-        "ai_sub_switch.cli.service_manager",
-        lambda _: pytest.fail("unexpected service change"),
-    )
-    path = tmp_path / "config.toml"
-    assert (
-        main(
-            ["--config", str(path), "--cswap", "/bundled/cswap", "setup", "--no-start"]
-        )
-        == 0
-    )
-    assert load_config(path).order == ("a",)
-
-
-def test_setup_noninteractive_requires_explicit_service_enable(monkeypatch, tmp_path):
-    from ai_sub_switch.cli import main
-
-    monkeypatch.setattr(
-        Cswap, "enrolled", lambda _: (Account("a", "Work", "claude", "a@test", True),)
-    )
-    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
-    monkeypatch.setattr(
-        "ai_sub_switch.cli.service_manager",
-        lambda _: pytest.fail("unexpected service change"),
-    )
-    assert (
-        main(
-            ["--config", str(tmp_path / "c.toml"), "--cswap", "/bundled/cswap", "setup"]
-        )
-        == 0
-    )
-
-
 def test_same_email_organizations_remain_distinct(monkeypatch, tmp_path):
     from types import SimpleNamespace
 

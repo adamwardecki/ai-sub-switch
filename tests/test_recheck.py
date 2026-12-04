@@ -1,46 +1,33 @@
-from dataclasses import replace
-from types import SimpleNamespace
-
-import pytest
-from test_background import Environment
+from test_capability_selection import NOW, TURN
+from test_scoped_queue import TARGET
 
 from ai_sub_switch import cli
-from ai_sub_switch.recovery import Queue
+from ai_sub_switch.queue import Queue
+
+SESSION = "11111111-1111-4111-8111-111111111111"
 
 
-@pytest.mark.parametrize("state", ["retrying", "submitting", "preparing"])
-def test_cli_recheck_refuses_unfinished_attempt(tmp_path, monkeypatch, state):
-    env = Environment()
-    turn = replace(env.turns["one"], session_id="11111111-1111-4111-8111-111111111111")
+def test_recheck_returns_a_held_chat_to_pending(tmp_path):
+    from dataclasses import replace
+
+    turn = replace(TURN, session_id=SESSION)
     path = tmp_path / "state"
     with Queue(path) as queue:
         queue.add(turn)
-        queue.transition(turn, "pending", state, "20")
-    monkeypatch.setattr(cli, "load_config", lambda _: env.config)
-    assert (
-        cli.main(["--state", str(path), "recheck", "--session", turn.session_id]) == 3
-    )
+        queue.hold_prepared_retry(queue.create_intent(turn, TARGET), "held")
+    assert cli.main(["--state", str(path), "recheck", "--session", SESSION]) == 0
     with Queue(path) as queue:
-        assert queue.status()[0]["state"] == state
-        assert queue.get("recheck:" + turn.session_id) is None
+        assert queue.rows()[0]["state"] == "pending"
 
 
-def test_cli_recheck_queues_exact_turn_without_relabeling(tmp_path, monkeypatch):
-    env = Environment()
-    turn = replace(env.turns["one"], session_id="11111111-1111-4111-8111-111111111111")
+def test_recheck_refuses_a_recorded_submission(tmp_path):
+    from dataclasses import replace
+
+    turn = replace(TURN, session_id=SESSION)
     path = tmp_path / "state"
     with Queue(path) as queue:
         queue.add(turn)
-        queue.transition(
-            turn, "pending", "attention", "Claude login changed outside recovery"
-        )
-    monkeypatch.setattr(cli, "load_config", lambda _: env.config)
-    monkeypatch.setattr(
-        cli, "Conductor", lambda _: SimpleNamespace(blocked=lambda *_: turn)
-    )
-    assert (
-        cli.main(["--state", str(path), "recheck", "--session", turn.session_id]) == 0
-    )
+        assert queue.record_submission(queue.create_intent(turn, TARGET), NOW)
+    assert cli.main(["--state", str(path), "recheck", "--session", SESSION]) == 3
     with Queue(path) as queue:
-        assert queue.get("recheck:" + turn.session_id) == turn.turn_id
-        assert queue.status()[0]["state"] == "attention"
+        assert queue.rows()[0]["state"] == "submitting"

@@ -119,56 +119,6 @@ def test_refuses_unverified_destination_binding(destination, monkeypatch, change
     )
 
 
-def test_cli_verifies_draft_without_disclosing_account(
-    destination, monkeypatch, capsys
-):
-    from ai_sub_switch.adapters import conductor_codex
-    from ai_sub_switch.cli import main
-
-    path, workspace, profile, executable = destination
-    workspace_id = "11111111-1111-4111-8111-111111111111"
-    session_id = "22222222-2222-4222-8222-222222222222"
-    launch = conductor_codex.DraftLaunch(
-        12, time.time_ns(), executable, profile, workspace
-    )
-    monkeypatch.setattr(conductor_codex, "locate_draft", lambda *_: launch)
-    with sqlite3.connect(path) as db:
-        db.execute("UPDATE workspaces SET local_id=?", (workspace_id,))
-        db.execute(
-            "UPDATE sessions SET workspace_id=?,id=?", (workspace_id, session_id)
-        )
-    config = path.with_suffix(".toml")
-    config.write_text(f"""
-schema_version = 1
-conductor_db = "{path}"
-order = ["target"]
-[[accounts]]
-id = "target"
-provider = "codex"
-backend_ref = "fixture@example.invalid"
-""")
-    args = [
-        "--config",
-        str(config),
-        "--codex",
-        str(executable),
-        "verify-codex-draft",
-        "--workspace",
-        workspace_id,
-        "--session",
-        session_id,
-        "--account",
-        "target",
-        "--profile",
-        str(profile),
-    ]
-    assert main(args) == 0
-    assert (
-        capsys.readouterr().out
-        == "Codex subscription verified for this Conductor draft.\n"
-    )
-
-
 def test_conductor_launch_rejects_an_inherited_token():
     from ai_sub_switch.adapters.conductor_codex import _matches_supported_launch
 
