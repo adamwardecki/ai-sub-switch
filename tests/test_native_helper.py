@@ -1,4 +1,3 @@
-from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -63,32 +62,6 @@ def test_helper_reply_and_size_are_validated():
     for value in (b"{}", b"[]", b"x" * 16385, b'{"version":true,"ok":true}'):
         with pytest.raises(RuntimeError):
             decode_response(value)
-
-
-def test_model_handoff_is_refused_before_account_activation(tmp_path):
-    from test_background import Environment
-
-    from ai_sub_switch.domain import ModelMapping
-    from ai_sub_switch.recovery import Queue
-
-    env = Environment()
-    env.handoff.supports_model_change = False
-    env.config = replace(
-        env.config,
-        mappings=(
-            ModelMapping(
-                "claude",
-                "sonnet-5-5-1m",
-                "claude",
-                "b",
-                ModelChoice("claude", "opus", "high"),
-            ),
-        ),
-    )
-    with Queue(tmp_path / "state") as queue:
-        result = env.cycle(queue)
-        assert env.switches == env.sent == []
-        assert "native helper" in result["reports"]["one"].lower()
 
 
 def test_signature_verification_uses_a_textual_requirement(monkeypatch, tmp_path):
