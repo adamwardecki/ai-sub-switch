@@ -195,44 +195,12 @@ class Conductor:
             """)
             ]
 
-    def disposable_workspace(self, session):
-        with self._connect() as db:
-            row = db.execute(
-                "SELECT workspace_id FROM sessions WHERE id=? AND title=? AND agent_type='claude' AND COALESCE(is_hidden,0)=0",
-                (session, f"Disposable shared login test {session[:8]}"),
-            ).fetchone()
-        if row is None:
-            raise RuntimeError("The disposable source chat could not be verified")
-        return row[0]
-
-    def title(self, turn):
-        with self._connect() as db:
-            names = db.execute(
-                """
-                SELECT id,title FROM sessions WHERE workspace_id=? AND COALESCE(is_hidden,0)=0
-            """,
-                (turn.workspace_id,),
-            ).fetchall()
-        title = next(
-            (row["title"] for row in names if row["id"] == turn.session_id), None
-        )
-        if not title or sum(row["title"] == title for row in names) != 1:
-            raise RuntimeError("Source chat title is missing or ambiguous")
-        return title
-
     def retry_cursor(self, session):
         with self._connect() as db:
             return db.execute(
                 "SELECT COALESCE(MAX(session_index), -1) FROM session_events WHERE session_id=?",
                 (session,),
             ).fetchone()[0]
-
-    def retry_receipt(self, session, source_turn, cursor):
-        return self.retry_event(session, source_turn, cursor) is not None
-
-    def retry_event(self, session, source_turn, cursor):
-        submission = self.retry_submission(session, source_turn, cursor)
-        return submission[0] if submission else None
 
     def retry_submission(self, session, source_turn, cursor):
         with self._connect() as db:
@@ -342,19 +310,3 @@ class Conductor:
             model,
             sent[0]["event_id"],
         )
-
-    def receipt(self, session, marker, source_session):
-        with self._connect() as db:
-            rows = db.execute(
-                """
-                SELECT content,full_message FROM session_messages
-                WHERE session_id=? AND role='user' AND sent_at IS NOT NULL
-            """,
-                (session,),
-            )
-            attachment = f"session-transcript-{source_session}.md"
-            return any(
-                marker in f"{row[0] or ''} {row[1] or ''}"
-                and attachment in f"{row[0] or ''} {row[1] or ''}"
-                for row in rows
-            )

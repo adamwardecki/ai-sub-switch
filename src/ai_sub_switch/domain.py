@@ -83,12 +83,3 @@ class Config:
     conductor_db: Path
     handoff_consent: frozenset[str] = frozenset()
     adapters: tuple[AdapterConfig, ...] = ()
-
-
-@dataclass(frozen=True)
-class Selection:
-    kind: Literal["resume", "handoff", "wait", "attention"]
-    account_id: str | None
-    model: ModelChoice | None
-    retry_at: datetime | None
-    reason: str

@@ -2,9 +2,9 @@ import json
 
 import pytest
 
+from ai_sub_switch.backends.claude import Cswap
 from ai_sub_switch.config import load_config
 from ai_sub_switch.domain import Account
-from ai_sub_switch.providers import Cswap
 
 
 def test_import_accounts_creates_private_real_configuration(tmp_path):
@@ -84,7 +84,7 @@ def test_enrolled_accounts_exclude_api_keys_and_use_stable_identity(monkeypatch)
 
 
 def test_backend_resolves_beside_python_without_path(monkeypatch, tmp_path):
-    from ai_sub_switch.providers import resolve_cswap
+    from ai_sub_switch.backends.claude import resolve_cswap
 
     executable = tmp_path / "bin" / "python"
     executable.parent.mkdir()

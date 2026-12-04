@@ -10,7 +10,17 @@ from uuid import uuid4
 
 from .contracts import Binding, Candidate, Receipt, RecoveryIntent
 from .domain import Account, BlockedTurn, ModelChoice, RecoveryKey
-from .recovery import _decode
+
+
+def _decode(payload: str) -> BlockedTurn:
+    row = json.loads(payload)
+    row["source"] = ModelChoice(**row["source"])
+    if row.get("origin_key") is not None:
+        row["origin_key"] = RecoveryKey(**row["origin_key"])
+    for key in ("observed_at", "resets_at"):
+        if row[key]:
+            row[key] = datetime.fromisoformat(row[key])
+    return BlockedTurn(**row)
 
 
 def recovery_key(turn: BlockedTurn) -> RecoveryKey:

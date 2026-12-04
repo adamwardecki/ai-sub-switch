@@ -14,9 +14,9 @@ from claude_swap.cli import main as cswap_main
 from ai_sub_switch.app_api import serve
 from ai_sub_switch.app_monitor import monitor
 from ai_sub_switch.app_supervisor import watch_parent_pipe
+from ai_sub_switch.backends.claude import Cswap
 from ai_sub_switch.cli import main as switcher_main
 from ai_sub_switch.menu_status import menu_status, set_menu_pause
-from ai_sub_switch.providers import Cswap
 from ai_sub_switch.runtime import CONFIG_PATH, STATE_PATH
 
 
