@@ -41,6 +41,29 @@ def test_app_api_no_longer_offers_migration_or_bulk_import_commands():
     assert removed.isdisjoint(COMMANDS)
 
 
+def test_app_only_sends_commands_the_engine_offers():
+    import re
+    from pathlib import Path
+
+    from ai_sub_switch.app_api import COMMANDS
+
+    source = (
+        Path(__file__).parents[1] / "native/app/Sources/SwitcherApp.swift"
+    ).read_text()
+    body = re.search(
+        r"enum Command: String, Sendable \{(.*?)\n    \}", source, re.DOTALL
+    )
+    assert body
+    names = [
+        explicit or name
+        for name, explicit in re.findall(
+            r'^\s*case (\w+)(?: = "([^"]+)")?\s*$', body.group(1), re.MULTILINE
+        )
+    ]
+    assert names
+    assert set(names) <= set(COMMANDS)
+
+
 def test_oversize_frame_does_not_run_later_commands(tmp_path):
     from ai_sub_switch.app_api import serve
 

@@ -8,7 +8,6 @@ import Sparkle
 #endif
 
 private enum RecoveryPreference {
-    static let defaultProfile = "ConductorDefaultClaudeProfile"
     static let enabled = "ConductorRecoveryEnabled"
 }
 
@@ -161,7 +160,6 @@ private struct Snapshot: Decodable, Sendable {
         case pause
         case resume
         case quota = "quota.read"
-        case importAccounts = "accounts.import"
         case activate = "accounts.activate"
         case renameAccount = "accounts.rename"
         case enrollmentPreview = "enrollment.preview"
@@ -173,8 +171,6 @@ private struct Snapshot: Decodable, Sendable {
         case codexFallbackSet = "codex-fallback.set"
         case standaloneStart = "recovery.standalone"
         case recoveryStop = "recovery.stop"
-        case legacyInspect = "legacy.inspect"
-        case legacyMigrate = "legacy.migrate"
         case maintenanceBegin = "maintenance.begin"
         case maintenanceEnd = "maintenance.end"
     }
@@ -332,8 +328,7 @@ struct SwitcherApp: App {
     init() {
         let arguments = Array(CommandLine.arguments.dropFirst())
         if !arguments.isEmpty { runProbe(arguments) }
-        if UserDefaults.standard.bool(forKey: RecoveryPreference.defaultProfile),
-           UserDefaults.standard.bool(forKey: RecoveryPreference.enabled) {
+        if UserDefaults.standard.bool(forKey: RecoveryPreference.enabled) {
             Task.detached {
                 _ = try? Snapshot.requestPayload(
                     .recoveryStart, args: ["acknowledged": .flag(true)]
@@ -706,10 +701,6 @@ private struct AccountSettings: View {
         let helper_error: String?
     }
 
-    private struct LegacyJobs: Decodable, Sendable {
-        let jobs: [String]
-    }
-
     private struct CodexFallback: Decodable, Sendable {
         let enabled: Bool
         let configured: Bool
@@ -721,11 +712,8 @@ private struct AccountSettings: View {
 
     @State private var state: Snapshot?
     @State private var recovery: RecoveryStatus?
-    @AppStorage(RecoveryPreference.defaultProfile) private var defaultProfile = false
     @AppStorage(RecoveryPreference.enabled) private var conductorRecoveryEnabled = false
     @State private var confirmStandalone = false
-    @State private var legacyJobs: [String] = []
-    @State private var confirmMigration = false
     @State private var codexFallback: CodexFallback?
     @State private var confirmCodexFallback = false
     @State private var showCodexSetup = false
@@ -761,11 +749,6 @@ private struct AccountSettings: View {
                             }
                         }
                     }
-                }
-                Button("Import Existing Accounts") {
-                    Task { await perform {
-                        state = try await Task.detached { try Snapshot.request(.importAccounts) }.value
-                    } }
                 }
                 Button("Review Current Claude Login") {
                     Task { await perform {
@@ -819,8 +802,6 @@ private struct AccountSettings: View {
                 if let helperError = recovery?.helper_error {
                     Text(helperError).foregroundStyle(.red)
                 }
-                Toggle("Conductor uses the default Claude profile", isOn: $defaultProfile)
-                    .disabled(recovery?.owned_monitor == true)
                 Toggle("Continue in Codex when Claude hits its limit", isOn: Binding(
                     get: { codexFallback?.enabled == true },
                     set: { enabled in
@@ -833,11 +814,7 @@ private struct AccountSettings: View {
                         }
                     }
                 ))
-                .disabled(codexFallback == nil || !legacyJobs.isEmpty)
-                if !legacyJobs.isEmpty {
-                    Button("Migrate Legacy Recovery…") { confirmMigration = true }
-                        .disabled(!defaultProfile)
-                }
+                .disabled(codexFallback == nil)
                 Button("Request Accessibility Access") {
                     Task { await perform {
                         let permission = try await Task.detached {
@@ -848,8 +825,7 @@ private struct AccountSettings: View {
                             : "Enable the bundled helper in System Settings → Accessibility."
                     } }
                 }
-                .disabled(!defaultProfile)
-                if recovery?.owned_monitor == true || recovery?.owned_helper == true {
+                if recovery?.owned_monitor == true ||recovery?.owned_helper == true {
                     Button("Stop App Recovery") {
                         Task { await perform {
                             recovery = try await Task.detached {
@@ -870,7 +846,6 @@ private struct AccountSettings: View {
                             conductorRecoveryEnabled = recovery?.owned_monitor == true
                         } }
                     }
-                    .disabled(!defaultProfile)
                 }
             }
             #if AISUB_SPARKLE
@@ -909,10 +884,6 @@ private struct AccountSettings: View {
             recovery = try await Task.detached {
                 try Snapshot.requestPayload(.recoveryStatus) as RecoveryStatus
             }.value
-            let previous = try await Task.detached {
-                try Snapshot.requestPayload(.legacyInspect) as LegacyJobs
-            }.value
-            legacyJobs = previous.jobs
             codexFallback = try await Task.detached {
                 try Snapshot.requestPayload(.codexFallbackGet) as CodexFallback
             }.value
@@ -968,21 +939,6 @@ private struct AccountSettings: View {
             }
         } message: {
             Text("When the active account hits its quota, the app may change the login shared with other Claude Code tools. The app cannot see active turns in every tool.")
-        }
-        .confirmationDialog("Migrate the legacy recovery services?", isPresented: $confirmMigration) {
-            Button("Migrate and Stop Legacy Services") {
-                Task { await perform {
-                    _ = try await Task.detached {
-                        try Snapshot.requestPayload(
-                            .legacyMigrate, args: ["acknowledged": .flag(true)]
-                        ) as LegacyJobs
-                    }.value
-                    legacyJobs = []
-                    message = "Migration finished. Grant Accessibility before starting app recovery."
-                } }
-            }
-        } message: {
-            Text("This stops the old monitor and helper and backs up their LaunchAgent definitions. Recovery resumes after you start it in this app.")
         }
         .confirmationDialog(
             "Switch the shared Claude login?",
