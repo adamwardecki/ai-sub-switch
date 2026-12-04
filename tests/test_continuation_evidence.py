@@ -8,7 +8,10 @@ import pytest
 from ai_sub_switch.adapters.conductor import Conductor
 from ai_sub_switch.contracts import Binding, Candidate
 from ai_sub_switch.domain import Account, BlockedTurn, ModelChoice
+from ai_sub_switch.probe import Probe
 from ai_sub_switch.queue import Queue
+
+PROBES = {"detect": Probe(True), "retry": Probe(True), "codex": Probe(True)}
 
 WORKSPACE = "11111111-1111-4111-8111-111111111111"
 SOURCE = "22222222-2222-4222-8222-222222222222"
@@ -89,9 +92,7 @@ def test_conductor_reconciles_exact_sent_handoff_after_restart(handoff):
     host_db, queue_db = handoff
     with Queue(queue_db) as queue:
         (intent,) = queue.unresolved()
-        adapter = ConductorRetryAdapter(
-            "conductor", host_db, None, None, queue, "0.100.0"
-        )
+        adapter = ConductorRetryAdapter("conductor", host_db, None, None, queue, PROBES)
         receipt = adapter.reconcile(intent)
         assert receipt is not None
         assert receipt.destination_session == DESTINATION

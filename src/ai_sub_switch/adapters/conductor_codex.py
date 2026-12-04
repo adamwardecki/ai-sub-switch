@@ -2,7 +2,6 @@
 
 import ctypes
 import os
-import plistlib
 import sqlite3
 import stat
 import struct
@@ -17,10 +16,8 @@ from ..backends.codex import BoundCodexBackend
 from ..contracts import Binding
 from ..domain import Account
 from .conductor import Conductor
+from .managed import APP, DATA, managed_binary, verify_signature
 
-APP = Path("/Applications/Conductor.app")
-DATA = Path.home() / "Library/Application Support/com.conductor.app"
-MANAGED_CODEX = DATA / "agent-binaries/codex/0.169.0/codex"
 LAUNCH_ANCESTORS = (
     DATA / "bin/.internal/conductor-runtime",
     APP / "Contents/Resources/conductor-native-server",
@@ -128,23 +125,10 @@ def _matches_supported_launch(args: list[str], env: dict[str, str]) -> bool:
     )
 
 
-def _verify_signature(path: Path, identifier: str, team: str) -> None:
-    requirement = (
-        f'=identifier "{identifier}" and anchor apple generic '
-        f'and certificate leaf[subject.OU] = "{team}"'
-    )
-    subprocess.run(
-        ["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, str(path)],
-        check=True,
-        capture_output=True,
-        timeout=8,
-    )
-
-
 def verify_managed_executable(path: Path) -> None:
-    if path != MANAGED_CODEX or path.resolve(strict=True) != path:
+    if path.resolve(strict=True) != managed_binary("codex"):
         raise ValueError("Unsupported managed Codex executable")
-    _verify_signature(path, "codex", "2DC432GLL2")
+    verify_signature(path, "codex", "2DC432GLL2")
 
 
 def _uses_root_directory(pid: int) -> bool:
@@ -163,13 +147,11 @@ def _uses_root_directory(pid: int) -> bool:
 def locate_draft(workspace: str, session: str) -> DraftLaunch | None:
     if sys.platform != "darwin":
         return None
-    with (APP / "Contents/Info.plist").open("rb") as stream:
-        if plistlib.load(stream).get("CFBundleShortVersionString") != "0.100.0":
-            return None
+    managed = managed_binary("codex")
     table = _process_table()
     candidates = []
     for pid, (parent, started, executable) in table.items():
-        if executable != MANAGED_CODEX:
+        if Path(os.path.realpath(executable)) != managed:
             continue
         for ancestor in LAUNCH_ANCESTORS:
             if parent not in table or table[parent][2] != ancestor:
@@ -206,7 +188,7 @@ def locate_draft(workspace: str, session: str) -> DraftLaunch | None:
             )
     if len(candidates) != 1 or not _uses_root_directory(candidates[0].pid):
         return None
-    _verify_signature(APP, "com.conductor.app", "27XN666UJ7")
+    verify_signature(APP, "com.conductor.app", "27XN666UJ7")
     verify_managed_executable(candidates[0].executable)
     return candidates[0]
 

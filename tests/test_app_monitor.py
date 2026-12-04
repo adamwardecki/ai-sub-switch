@@ -82,3 +82,43 @@ def test_idle_or_paused_monitor_keeps_its_slow_cadence():
     clock, sleep, slept = _clock()
     pause_between_ticks(None, _queue(pending=2), sleep=sleep, clock=clock)
     assert slept == [30]
+
+
+def test_adapter_reports_detect_probe_and_gates_retry_on_it(tmp_path):
+    from ai_sub_switch.adapters.conductor_retry import ConductorRetryAdapter
+    from ai_sub_switch.probe import Probe
+
+    probes = {"detect": Probe(False, "changed"), "retry": Probe(True)}
+    adapter = ConductorRetryAdapter(
+        "conductor", tmp_path / "db", None, None, None, probes
+    )
+    status = adapter.detect()
+    assert status.compatible is False and status.reason == "changed"
+    turn = SimpleNamespace(source=SimpleNamespace(provider="claude"))
+    probes["codex"] = Probe(False, "off")
+    assert adapter.capabilities(turn).same_chat_retry is True
+    probes["retry"] = Probe(False, "Retry off")
+    assert adapter.capabilities(turn).same_chat_retry is False
+
+
+def test_live_checks_turn_retry_off_without_a_trusted_helper():
+    from ai_sub_switch.app_monitor import live_checks
+    from ai_sub_switch.probe import Probe, ProbeSet
+
+    ok = Probe(True)
+    probes = ProbeSet(
+        lambda: {"detect": ok, "switch": ok, "retry": ok}, watched=lambda: ()
+    )
+    probes.refresh()
+    desktop = _Desktop([BACKGROUND])
+    desktop.trusted = lambda: False
+    live, running, trusted = live_checks(probes, desktop)
+    assert running is True and trusted is False
+    assert "Accessibility" in live["retry"].reason
+    assert not live["codex"].ok
+    desktop.trusted = lambda: True
+    live, _, _ = live_checks(probes, desktop)
+    assert live["retry"].ok and live["switch"].ok
+    assert live["codex"].reason == "Codex handoff is not set up"
+    live, running, trusted = live_checks(probes, None)
+    assert running is None and live["retry"].ok

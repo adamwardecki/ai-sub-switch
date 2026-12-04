@@ -8,6 +8,9 @@ import pytest
 from ai_sub_switch.contracts import Binding, Candidate, RecoveryIntent
 from ai_sub_switch.domain import Account, BlockedTurn, ModelChoice, RecoveryKey
 from ai_sub_switch.native_helper import NativeHandoff, decode_response
+from ai_sub_switch.probe import Probe
+
+PROBES = {"detect": Probe(True), "retry": Probe(True), "codex": Probe(True)}
 
 NOW = datetime.now(UTC)
 WORKSPACE = "11111111-1111-4111-8111-111111111111"
@@ -75,7 +78,7 @@ def test_conductor_never_dispatches_send_when_draft_binding_changes(
     from ai_sub_switch.contracts import PreparedAction
 
     adapter = conductor_retry.ConductorRetryAdapter(
-        "conductor", tmp_path / "conductor", SimpleNamespace(), None, None, "0.100.0"
+        "conductor", tmp_path / "conductor", SimpleNamespace(), None, None, PROBES
     )
     monkeypatch.setattr(adapter, "_source", lambda _: BLOCKED)
     monkeypatch.setattr(
@@ -103,7 +106,7 @@ def test_app_requires_saved_consent_and_an_explicit_codex_profile(
 
     exe = tmp_path / "codex"
     exe.touch()
-    monkeypatch.setattr(app_monitor, "MANAGED_CODEX", exe)
+    monkeypatch.setattr(app_monitor, "managed_binary", lambda name: exe)
     profile = tmp_path / "profile"
     profile.mkdir()
     config_path = tmp_path / "config.toml"
@@ -171,7 +174,7 @@ def test_reconcile_retains_created_draft_for_attention_without_restarting(tmp_pa
             SimpleNamespace(),
             None,
             queue,
-            "0.100.0",
+            PROBES,
         )
         adapter.handoff = SimpleNamespace(
             continuation_state=lambda _: ("prepared", DESTINATION)

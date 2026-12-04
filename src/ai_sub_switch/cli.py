@@ -10,8 +10,10 @@ from pathlib import Path
 from uuid import UUID
 
 from .adapters.conductor import conductor_version
+from .adapters.managed import DATA
 from .backends.claude import Cswap
 from .config import ConfigError, load_config
+from .probe import probe_detect, probe_retry
 from .queue import Queue
 from .runtime import CONFIG_PATH, STATE_PATH, runtime_paths
 
@@ -83,20 +85,37 @@ def print_status(queue: Queue, as_json: bool) -> None:
             print(f"{row['session']}: {row['state']} {row['detail']}".rstrip())
 
 
+LABELS = {
+    "detect": "Chat detection",
+    "retry": "Retry in Conductor",
+    "codex": "Codex handoff",
+}
+
+
+def doctor_probes(config) -> dict:
+    database = config.conductor_db if config else DATA / "conductor.db"
+    detect = probe_detect(database)
+    # The helper runs inside the app, so doctor checks only what it can see.
+    return {"detect": detect, "retry": probe_retry(detect, helper=(True, True))}
+
+
 def doctor(config: Path, state: Path) -> None:
     try:
         version = conductor_version()
     except (OSError, KeyError, ValueError):
         version = "not installed"
     print(f"Conductor: {version}")
+    loaded = None
     if not config.exists():
         print(f"Configuration: missing ({config})")
     else:
         try:
-            load_config(config)
+            loaded = load_config(config)
             print(f"Configuration: valid ({config})")
         except ConfigError as exc:
             print(f"Configuration: invalid ({exc})")
+    for name, probe in doctor_probes(loaded).items():
+        print(f"{LABELS[name]}: {'on' if probe.ok else f'off ({probe.reason})'}")
     if not state.exists():
         print("Recovery state: none yet")
         return

@@ -24,20 +24,15 @@ from ..errors import DesktopUnavailable
 from ..native_helper import NativeDesktop, NativeHandoff
 from ..queue import Queue
 from .conductor import Conductor
-from .conductor_codex import DATA, _verify_signature, verify_draft
+from .conductor_codex import verify_draft
+from .managed import DATA, verify_managed
 
 BEGINNING = datetime.min.replace(tzinfo=UTC)
 CODEX_TARGET = ModelChoice("codex", "gpt-6.2-sol", "high")
 
 
 def verify_default_claude_login(account) -> None:
-    executable = (DATA / "bin/claude").resolve(strict=True)
-    if (
-        executable.name != "claude"
-        or executable.parents[1] != (DATA / "agent-binaries/claude").resolve()
-    ):
-        raise ValueError("Unsupported managed Claude executable")
-    _verify_signature(executable, "com.anthropic.claude-code", "Q6L2SF6YDW")
+    executable = verify_managed("claude")
     home = Path.home()
     user = pwd.getpwuid(os.getuid()).pw_name
     result = subprocess.run(
@@ -72,7 +67,7 @@ class ConductorRetryAdapter:
         desktop: NativeDesktop,
         backend: DefaultClaudeBackend,
         queue: Queue,
-        version: str,
+        probes,
         codex: BoundCodexBackend | None = None,
     ) -> None:
         self.instance_id = instance_id
@@ -81,16 +76,13 @@ class ConductorRetryAdapter:
         self.handoff = NativeHandoff(desktop)
         self.backend = backend
         self.queue = queue
-        self.version = version
+        # Mapping of probe name to Probe; the monitor updates it every tick.
+        self.probes = probes
         self.codex = codex
 
     def detect(self) -> HostStatus:
-        installed = self.observer.path.is_file()
-        compatible = installed and self.version in {"0.96.0", "0.100.0"}
-        reason = (
-            "" if compatible else "Conductor database or supported version unavailable"
-        )
-        return HostStatus(installed, compatible, reason)
+        probe = self.probes["detect"]
+        return HostStatus(self.observer.path.is_file(), probe.ok, probe.reason)
 
     def observe(self, since):
         active = self.backend.active(self.backend.scope)
@@ -120,10 +112,10 @@ class ConductorRetryAdapter:
     def capabilities(self, turn):
         claude = turn.source.provider == "claude"
         return Capabilities(
-            same_chat_retry=claude,
+            same_chat_retry=claude and self.probes["retry"].ok,
             transcript_handoff=(
                 claude
-                and self.version == "0.100.0"
+                and self.probes["codex"].ok
                 and self.codex is not None
                 and self.observer.path == (DATA / "conductor.db").resolve()
                 and self.desktop.status().get("continuation_protocol") == 2

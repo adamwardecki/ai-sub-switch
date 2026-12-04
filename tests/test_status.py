@@ -90,6 +90,7 @@ def test_doctor_reports_conductor_config_and_monitor(tmp_path, monkeypatch, caps
     with Queue(path) as queue:
         heartbeat(queue, False)
     monkeypatch.setattr(cli, "conductor_version", lambda: "0.100.0")
+    monkeypatch.setattr(cli, "doctor_probes", lambda config: {})
     assert (
         cli.main(
             ["--config", str(tmp_path / "missing.toml"), "--state", str(path), "doctor"]
@@ -100,3 +101,16 @@ def test_doctor_reports_conductor_config_and_monitor(tmp_path, monkeypatch, caps
     assert "Conductor: 0.100.0" in output
     assert "Configuration: missing" in output
     assert "Native helper Accessibility: denied" in output
+
+
+def test_doctor_prints_probe_results(tmp_path, monkeypatch, capsys):
+    from ai_sub_switch.probe import Probe
+
+    monkeypatch.setattr(cli, "conductor_version", lambda: "0.103.0")
+    monkeypatch.setattr(
+        cli, "doctor_probes", lambda config: {"detect": Probe(False, "changed")}
+    )
+    cli.main(
+        ["--config", str(tmp_path / "c.toml"), "--state", str(tmp_path / "s"), "doctor"]
+    )
+    assert "Chat detection: off (changed)" in capsys.readouterr().out
