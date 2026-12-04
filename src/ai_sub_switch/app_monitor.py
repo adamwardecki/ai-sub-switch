@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path
 from time import monotonic, sleep
 
-from .adapters.conductor import Conductor, conductor_version
+from .adapters.conductor import Conductor
 from .adapters.conductor_codex import verify_managed_executable
 from .adapters.conductor_retry import ConductorRetryAdapter
 from .adapters.managed import APP, DATA, managed_binary
@@ -19,9 +19,17 @@ from .config import load_config
 from .coordinator import tick_hosts
 from .native_helper import NativeDesktop
 from .operations import OperationGate
-from .probe import Probe, ProbeSet, probe_detect, probe_retry, probe_switch
+from .probe import (
+    Probe,
+    ProbeSet,
+    probe_codex,
+    probe_detect,
+    probe_retry,
+    probe_switch,
+)
 from .queue import Queue
 from .runtime import runtime_paths
+from .setup import codex_target
 from .standalone import tick_standalone
 
 
@@ -34,8 +42,8 @@ def conductor_busy(observer: Conductor) -> bool | None:
         return None
 
 
-def configured_codex(config, version):
-    if version != "0.100.0" or "codex" not in config.handoff_consent:
+def configured_codex(config):
+    if "codex" not in config.handoff_consent:
         return None
     accounts = [
         item for item in config.accounts if item.enabled and item.provider == "codex"
@@ -106,10 +114,12 @@ def static_checks(config, backend) -> dict[str, Probe]:
     detect = probe_detect(config.conductor_db)
     claude = tuple(a for a in config.accounts if a.provider == "claude" and a.enabled)
     switch = probe_switch(claude, backend.switcher._local_identity())
+    retry = probe_retry(detect, helper=(True, True))
     return {
         "detect": detect,
         "switch": switch,
-        "retry": probe_retry(detect, helper=(True, True)),
+        "retry": retry,
+        "codex": probe_codex(retry, codex_target(config)),
     }
 
 
@@ -143,8 +153,7 @@ def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
         Path(paths.claude_argv[0]),
         tuple(account for account in config.accounts if account.provider == "claude"),
     )
-    version = conductor_version() if desktop else ""
-    codex = configured_codex(config, version)
+    codex = configured_codex(config)
     providers = {"claude": backend}
     if codex is not None:
         providers["codex"] = codex

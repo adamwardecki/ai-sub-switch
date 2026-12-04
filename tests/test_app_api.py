@@ -149,9 +149,17 @@ backend_ref = "private@example.test"
     ]
 
 
-def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path):
+def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path, monkeypatch):
+    from ai_sub_switch import app_api, setup
     from ai_sub_switch.app_api import serve
+    from ai_sub_switch.catalog import load_codex_catalog
     from ai_sub_switch.config import load_config
+
+    fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
+    for module in (app_api, setup):
+        monkeypatch.setattr(
+            module, "load_codex_catalog", lambda: load_codex_catalog(fixture)
+        )
 
     config = tmp_path / "config.toml"
     config.write_text(
@@ -176,10 +184,17 @@ def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path):
         )
         return json.loads(output.getvalue())
 
-    assert request("codex-fallback.get")["data"] == {
-        "enabled": False,
-        "configured": False,
-    }
+    initial = request("codex-fallback.get")["data"]
+    assert (initial["enabled"], initial["configured"], initial["model"]) == (
+        False,
+        False,
+        None,
+    )
+    assert initial["default_model"] == "gpt-6.2-sol"
+    assert initial["models"] == [
+        {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "effort": "High"},
+        {"id": "gpt-5.5", "label": "GPT-5.5", "effort": "Medium"},
+    ]
     assert request("codex-fallback.set", enabled=True)["ok"] is False
     assert request(
         "codex-fallback.set",
@@ -187,7 +202,8 @@ def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path):
         email="user@example.com",
         profile=str(profile),
         models="opus-5-1m, sonnet-5-1m",
-    )["data"] == {"enabled": True, "configured": True}
+        model="gpt-5.5",
+    )["data"] == {"enabled": True, "configured": True, "model": "gpt-5.5"}
     saved = load_config(config)
     assert saved.order == ("claude-a", "claude-b", "codex")
     assert saved.accounts[-1].backend_ref == "user@example.com"
@@ -199,6 +215,7 @@ def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path):
     assert request("codex-fallback.set", enabled=False)["data"] == {
         "enabled": False,
         "configured": True,
+        "model": "gpt-5.5",
     }
     disabled = load_config(config)
     assert disabled.order == saved.order and disabled.mappings == saved.mappings

@@ -90,3 +90,22 @@ def test_probe_set_reruns_only_when_installed_files_change(tmp_path):
     probes.refresh()
     assert len(runs) == 2
     assert probes["missing"] == Probe(False, "Not checked yet")
+
+
+def test_codex_needs_retry_a_signed_binary_drafts_and_a_known_model(tmp_path):
+    from pathlib import Path
+
+    from ai_sub_switch.probe import probe_codex
+
+    fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
+    drafts = tmp_path / "drafts.json"
+    drafts.write_text("{}")
+    ok = Probe(True)
+    signed = lambda: None
+    args = {"verify": signed, "drafts": drafts, "catalog": fixture}
+    assert probe_codex(ok, "gpt-6.2-sol", **args) == ok
+    assert not probe_codex(Probe(False, "x"), "gpt-6.2-sol", **args).ok
+    assert "not in Conductor's picker" in probe_codex(ok, "gpt-6-astra", **args).reason
+    assert not probe_codex(ok, None, **args).ok
+    drafts.write_text("{")
+    assert "drafts" in probe_codex(ok, "gpt-6.2-sol", **args).reason

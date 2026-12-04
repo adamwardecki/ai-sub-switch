@@ -3,7 +3,7 @@ import json
 import pytest
 
 from ai_sub_switch.backends.claude import Cswap
-from ai_sub_switch.config import load_config
+from ai_sub_switch.config import ConfigError, load_config
 from ai_sub_switch.domain import Account
 
 
@@ -182,22 +182,37 @@ def test_ambiguous_organization_import_preserves_config(tmp_path):
     assert path.read_bytes() == original
 
 
-def test_codex_setup_creates_the_default_conductor_adapter(tmp_path):
-    from ai_sub_switch.config import load_config
-    from ai_sub_switch.setup import set_codex_fallback
+def test_codex_setup_creates_the_default_conductor_adapter(tmp_path, monkeypatch):
+    from pathlib import Path
 
+    from ai_sub_switch import setup
+    from ai_sub_switch.catalog import load_codex_catalog
+    from ai_sub_switch.config import load_config
+
+    fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
+    monkeypatch.setattr(
+        setup, "load_codex_catalog", lambda: load_codex_catalog(fixture)
+    )
     path = tmp_path / "config.toml"
     path.write_text(
         'schema_version = 1\norder = ["a"]\n'
         '[[accounts]]\nid = "a"\nprovider = "claude"\nbackend_ref = "a@x"\n'
     )
-    status = set_codex_fallback(
+    status = setup.set_codex_fallback(
         path,
         True,
         email="codex@example.com",
         profile=str(tmp_path),
         models="opus",
     )
-    assert status == {"enabled": True, "configured": True}
-    (adapter,) = load_config(path).adapters
+    assert status == {"enabled": True, "configured": True, "model": "gpt-6.2-sol"}
+    config = load_config(path)
+    (adapter,) = config.adapters
     assert adapter.codex_profile == tmp_path
+    assert config.mappings[0].target.effort == "high"
+
+    status = setup.set_codex_fallback(path, True, model="gpt-5.5")
+    assert status["model"] == "gpt-5.5"
+    assert load_config(path).mappings[0].target.effort == "medium"
+    with pytest.raises(ConfigError, match="Choose a Codex model"):
+        setup.set_codex_fallback(path, True, model="gpt-6-astra")

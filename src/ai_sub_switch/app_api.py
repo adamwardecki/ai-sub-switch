@@ -12,6 +12,7 @@ from .adapters.managed import managed_binary
 from .app_supervisor import RuntimeSupervisor, has_uncertain
 from .backends.claude import Cswap, DefaultClaudeBackend
 from .backends.codex import BoundCodexBackend
+from .catalog import CatalogError, load_codex_catalog
 from .config import ConfigError, load_config
 from .coordinator import switch_account
 from .enrollment import (
@@ -151,9 +152,29 @@ def _dispatch(
         load_config(config)
         return {"valid": True}
     if command == "codex-fallback.get":
-        if not config.exists():
-            return {"enabled": False, "configured": False}
-        return codex_fallback_status(load_config(config))
+        status = (
+            codex_fallback_status(load_config(config))
+            if config.exists()
+            else {"enabled": False, "configured": False, "model": None}
+        )
+        try:
+            catalog = load_codex_catalog()
+        except CatalogError:
+            return {**status, "models": [], "default_model": None}
+        return {
+            **status,
+            "models": [
+                {
+                    "id": model.id,
+                    "label": model.label,
+                    "effort": catalog.effort_labels.get(
+                        model.default_effort, model.default_effort
+                    ),
+                }
+                for model in catalog.selectable()
+            ],
+            "default_model": catalog.default_model,
+        }
     if command == "codex-fallback.set":
         with supervisor.edit_policy(config):
             return set_codex_fallback(config, **args)
@@ -235,9 +256,10 @@ def _valid_args(command: str, args: object) -> bool:
             args.keys() == {"enabled"}
             or (
                 args["enabled"]
-                and args.keys() == {"enabled", "email", "profile", "models"}
+                and args.keys() == {"enabled", "email", "profile", "models", "model"}
                 and all(
-                    isinstance(args[key], str) for key in ("email", "profile", "models")
+                    isinstance(args[key], str)
+                    for key in ("email", "profile", "models", "model")
                 )
             )
         )

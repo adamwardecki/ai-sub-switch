@@ -6,11 +6,22 @@ from pathlib import Path
 
 import tomlkit
 
+from .catalog import CatalogError, load_codex_catalog
 from .config import ConfigError, load_config
 from .domain import Config
 
 
-def codex_fallback_status(config: Config) -> dict[str, bool]:
+def codex_target(config: Config) -> str | None:
+    """The one Codex model that Claude chats continue in, if configured."""
+    targets = {
+        rule.target.model
+        for rule in config.mappings
+        if rule.source_provider == "claude" and rule.destination_provider == "codex"
+    }
+    return targets.pop() if len(targets) == 1 else None
+
+
+def codex_fallback_status(config: Config) -> dict:
     accounts = [
         account
         for account in config.accounts
@@ -30,20 +41,37 @@ def codex_fallback_status(config: Config) -> dict[str, bool]:
             rule.source_provider == "claude"
             and rule.destination_provider == "codex"
             and rule.destination_account in (None, accounts[0].id)
-            and rule.target.model == "gpt-6.2-sol"
-            and rule.target.effort == "high"
+            and rule.target.effort is not None
             for rule in config.mappings
         )
+        and codex_target(config) is not None
     )
-    return {"enabled": "codex" in config.handoff_consent, "configured": configured}
+    return {
+        "enabled": "codex" in config.handoff_consent,
+        "configured": configured,
+        "model": codex_target(config),
+    }
 
 
 def set_codex_fallback(
-    path: Path, enabled: bool, *, email: str = "", profile: str = "", models: str = ""
-) -> dict[str, bool]:
+    path: Path,
+    enabled: bool,
+    *,
+    email: str = "",
+    profile: str = "",
+    models: str = "",
+    model: str = "",
+) -> dict:
     original = path.read_bytes()
     document = tomlkit.parse(original.decode())
     config = load_config(path)
+    target = None
+    if enabled and (model or not codex_fallback_status(config)["configured"]):
+        try:
+            catalog = load_codex_catalog()
+            target = catalog.model(model.strip() or catalog.default_model)
+        except CatalogError as exc:
+            raise ConfigError("Choose a Codex model from Conductor") from exc
     if enabled and not codex_fallback_status(config)["configured"]:
         email = email.strip()
         profile_path = Path(profile.strip()).expanduser()
@@ -96,14 +124,14 @@ def set_codex_fallback(
         adapters[0]["codex_profile"] = str(profile_path)
         if "mappings" not in document:
             document["mappings"] = tomlkit.aot()
-        for model in model_ids:
+        for source_model in model_ids:
             mappings = document["mappings"]
             match = next(
                 (
                     rule
                     for rule in mappings
                     if rule["source_provider"] == "claude"
-                    and rule["source_model"] == model
+                    and rule["source_model"] == source_model
                     and rule["destination_provider"] == "codex"
                     and rule.get("destination_account") == account_id
                 ),
@@ -113,12 +141,19 @@ def set_codex_fallback(
                 match = tomlkit.table()
                 match.update(
                     source_provider="claude",
-                    source_model=model,
+                    source_model=source_model,
                     destination_provider="codex",
                     destination_account=account_id,
                 )
                 mappings.append(match)
-            match.update(target_model="gpt-6.2-sol", effort="high")
+            match.update(target_model=target.id, effort=target.default_effort)
+    if target is not None:
+        for rule in document.get("mappings", []):
+            if (
+                rule["source_provider"] == "claude"
+                and rule["destination_provider"] == "codex"
+            ):
+                rule.update(target_model=target.id, effort=target.default_effort)
     consent = [
         provider
         for provider in document.get("handoff_consent", [])

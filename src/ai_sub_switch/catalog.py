@@ -70,7 +70,8 @@ def _text(row: dict, key: str) -> str:
     return value
 
 
-def load_codex_catalog(path: Path = CATALOG) -> CodexCatalog:
+def load_codex_catalog(path: Path | None = None) -> CodexCatalog:
+    path = CATALOG if path is None else path
     try:
         outer = _decode(path.read_text())
     except OSError as exc:
