@@ -825,7 +825,7 @@ private struct AccountSettings: View {
                             : "Enable the bundled helper in System Settings → Accessibility."
                     } }
                 }
-                if recovery?.owned_monitor == true ||recovery?.owned_helper == true {
+                if recovery?.owned_monitor == true || recovery?.owned_helper == true {
                     Button("Stop App Recovery") {
                         Task { await perform {
                             recovery = try await Task.detached {

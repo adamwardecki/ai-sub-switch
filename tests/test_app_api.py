@@ -1,5 +1,7 @@
 import json
+import re
 from io import BytesIO
+from pathlib import Path
 
 
 def test_app_api_replies_to_multiple_frames_and_sanitizes_errors(tmp_path):
@@ -42,9 +44,6 @@ def test_app_api_no_longer_offers_migration_or_bulk_import_commands():
 
 
 def test_app_only_sends_commands_the_engine_offers():
-    import re
-    from pathlib import Path
-
     from ai_sub_switch.app_api import COMMANDS
 
     source = (
@@ -61,6 +60,8 @@ def test_app_only_sends_commands_the_engine_offers():
         )
     ]
     assert names
+    cases = re.findall(r"^\s*case\b", body.group(1), re.MULTILINE)
+    assert len(cases) == len(names)
     assert set(names) <= set(COMMANDS)
 
 
