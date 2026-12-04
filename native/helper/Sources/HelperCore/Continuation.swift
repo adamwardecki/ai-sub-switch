@@ -11,10 +11,8 @@ public struct ContinuationRequest {
     public let witness: ContinuationWitness?
     let correlation: String
 
-    public static let model = "gpt-6.2-sol"
-    public static let effort = "high"
-    public static let pickerLabel = "GPT-6.2 Sol Codex"
-    public static let composerLabel = "Change agent (GPT-6.2 Sol · High)"
+    public let targetModel: String
+    public let targetEffort: String
 
     public init(data: Data) throws {
         guard data.count <= 16384,
@@ -23,8 +21,10 @@ public struct ContinuationRequest {
               CFGetTypeID(version) != CFBooleanGetTypeID(), version == 2,
               body["command"] as? String == "conductor.continue_new_chat",
               let phase = body["phase"] as? String, ["prepare", "send"].contains(phase),
-              body["target_model"] as? String == Self.model,
-              body["target_effort"] as? String == Self.effort,
+              let targetModel = body["target_model"] as? String,
+              targetModel.range(of: #"\A[A-Za-z0-9._-]{1,64}\z"#, options: .regularExpression) != nil,
+              let targetEffort = body["target_effort"] as? String,
+              targetEffort.range(of: #"\A[a-z]{1,16}\z"#, options: .regularExpression) != nil,
               let intent = body["intent"] as? String,
               intent.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil,
               let binding = body["binding"] as? String,
@@ -43,6 +43,8 @@ public struct ContinuationRequest {
         sourceBody["command"] = "prepare-retry"
         source = try Request(data: JSONSerialization.data(withJSONObject: sourceBody))
         self.phase = phase
+        self.targetModel = targetModel
+        self.targetEffort = targetEffort
         self.intent = intent
         self.event = event
         if phase == "send" {
@@ -56,17 +58,12 @@ public struct ContinuationRequest {
             witness = nil
         }
         let identity = [source.workspace, source.session, source.turn, source.model,
-                        source.effort ?? "", event, binding, Self.model, Self.effort]
+                        source.effort ?? "", event, binding, targetModel, targetEffort]
         correlation = Self.digest(try JSONSerialization.data(withJSONObject: identity))
     }
 
     public var prompt: String {
         "Read the attached transcript and continue the unfinished request. Handoff reference AISUB-\(intent)."
-    }
-
-    public static func matchesPickerOption(role: String, title: String) -> Bool {
-        let name = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return role == "AXMenuItem" && (name == pickerLabel || name == pickerLabel + " Opens in new chat")
     }
 
     public func matchesComposerValue(_ value: String, transcriptLabel: String) -> Bool {
@@ -162,7 +159,7 @@ public func validateContinuationDestination(
         AND s.codex_thinking_level=? AND s.status='idle' AND s.closed_at IS NULL AND COALESCE(s.is_hidden,0)=0
         AND w.state='ready' AND COALESCE(w.hosting_server_url,'') IN ('','/')
         AND NOT EXISTS(SELECT 1 FROM session_messages m WHERE m.session_id=s.id)
-        """, [destination, request.source.workspace, ContinuationRequest.model, ContinuationRequest.effort])
+        """, [destination, request.source.workspace, request.targetModel, request.targetEffort])
     guard rows.count == 1, destination != request.source.session else {
         throw HelperError.refused("Destination is no longer the expected empty Codex chat")
     }

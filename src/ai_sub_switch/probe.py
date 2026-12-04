@@ -9,7 +9,8 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from .adapters.managed import APP, verify_managed, verify_signature
+from .adapters.managed import APP, DATA, verify_managed, verify_signature
+from .catalog import CatalogError, load_codex_catalog
 
 COLUMNS = {
     "sessions": {
@@ -169,3 +170,33 @@ class ProbeSet:
             name: {"ok": probe.ok, "reason": probe.reason}
             for name, probe in self.results.items()
         }
+
+
+DRAFTS = DATA / "local-storage.subsystem.composer-drafts.json"
+
+
+def probe_codex(
+    retry: Probe,
+    target_model: str | None,
+    *,
+    verify: Callable[[], None] = lambda: verify_managed("codex"),
+    drafts: Path = DRAFTS,
+    catalog: Path | None = None,
+) -> Probe:
+    if not retry.ok:
+        return Probe(False, "Codex handoff needs Retry in Conductor")
+    if target_model is None:
+        return Probe(False, "Codex handoff is not set up")
+    try:
+        verify()
+    except FAILURES:
+        return Probe(False, "Conductor's Codex binary failed the signature check")
+    try:
+        json.loads(drafts.read_text())
+    except (OSError, ValueError):
+        return Probe(False, "Conductor's composer drafts could not be read")
+    try:
+        load_codex_catalog(catalog).model(target_model)
+    except CatalogError as exc:
+        return Probe(False, str(exc))
+    return Probe(True)

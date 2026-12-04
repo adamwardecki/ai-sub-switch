@@ -30,18 +30,38 @@ final class ContinuationTests: XCTestCase {
     func testProtocolRejectsOverridesAndUnsupportedTargets() throws {
         XCTAssertEqual(try request().source.workspace, workspace)
         XCTAssertThrowsError(try request(["prompt": "unexpected"]))
-        XCTAssertThrowsError(try request(["target_model": "other"]))
-        XCTAssertThrowsError(try request(["target_effort": "low"]))
+        XCTAssertEqual(try request(["target_model": "gpt-5.5"]).targetModel, "gpt-5.5")
+        XCTAssertThrowsError(try request(["target_model": "bad model"]))
+        XCTAssertThrowsError(try request(["target_effort": ""]))
         XCTAssertThrowsError(try request(["phase": "send", "destination": source]))
     }
 
-    func testOnlyCodexMenuItemCanSelectTheDestination() {
-        XCTAssertTrue(ContinuationRequest.matchesPickerOption(
-            role: "AXMenuItem", title: " GPT-6.2 Sol\nCodex Opens in new chat "
-        ))
-        XCTAssertTrue(ContinuationRequest.matchesPickerOption(role: "AXMenuItem", title: "GPT-6.2 Sol Codex"))
-        XCTAssertFalse(ContinuationRequest.matchesPickerOption(role: "AXStaticText", title: "GPT-6.2 Sol Codex"))
-        XCTAssertFalse(ContinuationRequest.matchesPickerOption(role: "AXMenuItem", title: "GPT-6.2 Sol Mini Codex"))
+    let fixture = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("tests/fixtures/model-catalog-cache.json")
+
+    func testCatalogResolvesLabelsAndRefusesUnknownModels() throws {
+        let catalog = try CodexCatalog(data: Data(contentsOf: fixture))
+        let target = try catalog.target(model: "gpt-6.2-sol", effort: "high")
+        XCTAssertEqual(target.searchText, "GPT-6.2 Sol")
+        XCTAssertEqual(target.pickerLabel, "GPT-6.2 Sol Codex")
+        XCTAssertEqual(target.composerLabel, "Change agent (GPT-6.2 Sol · High)")
+        XCTAssertEqual(try catalog.target(model: "gpt-5.5", effort: "medium").composerLabel,
+                       "Change agent (GPT-5.5 · Medium)")
+        XCTAssertThrowsError(try catalog.target(model: "gpt-6-astra", effort: "high"))
+        XCTAssertThrowsError(try catalog.target(model: "missing", effort: "high"))
+        XCTAssertThrowsError(try catalog.target(model: "gpt-6.2-sol", effort: "low"))
+        XCTAssertThrowsError(try CodexCatalog(data: Data("{".utf8)))
+        XCTAssertThrowsError(try CodexCatalog(data: Data(#"{"catalog": 7}"#.utf8)))
+    }
+
+    func testOnlyCodexMenuItemCanSelectTheDestination() throws {
+        let target = try CodexCatalog(data: Data(contentsOf: fixture)).target(model: "gpt-6.2-sol", effort: "high")
+        XCTAssertTrue(target.matchesPickerOption(role: "AXMenuItem", title: " GPT-6.2 Sol\nCodex Opens in new chat "))
+        XCTAssertTrue(target.matchesPickerOption(role: "AXMenuItem", title: "GPT-6.2 Sol Codex"))
+        XCTAssertFalse(target.matchesPickerOption(role: "AXStaticText", title: "GPT-6.2 Sol Codex"))
+        XCTAssertFalse(target.matchesPickerOption(role: "AXMenuItem", title: "GPT-6.2 Sol Mini Codex"))
     }
 
     func testSendWitnessHasAShortDeadline() throws {

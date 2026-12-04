@@ -127,19 +127,16 @@ provider = "codex"
 backend_ref = "fixture@example.invalid"
 """)
     config = load_config(config_path)
-    backend = app_monitor.configured_codex(config, "0.100.0")
+    backend = app_monitor.configured_codex(config)
     assert backend is not None and backend.profile == profile.resolve()
-    assert app_monitor.configured_codex(config, "0.96.0") is None
     assert (
-        app_monitor.configured_codex(
-            replace(config, handoff_consent=frozenset()), "0.100.0"
-        )
+        app_monitor.configured_codex(replace(config, handoff_consent=frozenset()))
         is None
     )
     without_profile = replace(
         config, adapters=(replace(config.adapters[0], codex_profile=None),)
     )
-    assert app_monitor.configured_codex(without_profile, "0.100.0") is None
+    assert app_monitor.configured_codex(without_profile) is None
 
 
 def test_codex_probe_refuses_unsigned_executable_before_launch(tmp_path):

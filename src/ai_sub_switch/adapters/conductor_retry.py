@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ..backends.claude import DefaultClaudeBackend
 from ..backends.codex import BoundCodexBackend
+from ..catalog import CatalogError, load_codex_catalog
 from ..contracts import (
     Capabilities,
     HostStatus,
@@ -19,7 +20,6 @@ from ..contracts import (
     RecoveryIntent,
     verify_binding,
 )
-from ..domain import ModelChoice
 from ..errors import DesktopUnavailable
 from ..native_helper import NativeDesktop, NativeHandoff
 from ..queue import Queue
@@ -28,7 +28,6 @@ from .conductor_codex import verify_draft
 from .managed import DATA, verify_managed
 
 BEGINNING = datetime.min.replace(tzinfo=UTC)
-CODEX_TARGET = ModelChoice("codex", "gpt-6.2-sol", "high")
 
 
 def verify_default_claude_login(account) -> None:
@@ -125,7 +124,14 @@ class ConductorRetryAdapter:
     def supports(self, turn, candidate):
         if candidate.action == "retry":
             return candidate.model == turn.source
-        return candidate.model == CODEX_TARGET
+        if candidate.model.provider != "codex":
+            return False
+        try:
+            model = load_codex_catalog().model(candidate.model.model)
+        except CatalogError:
+            return False
+        # The helper cannot change effort in Conductor; it must be the default.
+        return candidate.model.effort == model.default_effort
 
     def busy(self, scope_id):
         return self.observer.busy() if scope_id == self.backend.scope else False

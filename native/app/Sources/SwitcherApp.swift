@@ -701,9 +701,18 @@ private struct AccountSettings: View {
         let helper_error: String?
     }
 
+    private struct CodexModel: Decodable, Sendable, Identifiable {
+        let id: String
+        let label: String
+        let effort: String
+    }
+
     private struct CodexFallback: Decodable, Sendable {
         let enabled: Bool
         let configured: Bool
+        let model: String?
+        let models: [CodexModel]?
+        let default_model: String?
     }
 
     private struct Permission: Decodable, Sendable {
@@ -720,6 +729,8 @@ private struct AccountSettings: View {
     @State private var codexEmail = ""
     @State private var codexProfile = NSHomeDirectory() + "/.codex"
     @State private var claudeModels = ""
+    @State private var codexModel = ""
+    @State private var codexModels: [CodexModel] = []
     @State private var preview: Preview?
     @State private var label = ""
     @State private var storageAcknowledged = false
@@ -815,6 +826,13 @@ private struct AccountSettings: View {
                     }
                 ))
                 .disabled(codexFallback == nil)
+                if codexFallback?.configured == true && codexFallback?.enabled == true {
+                    codexModelPicker
+                        .onChange(of: codexModel) { _, model in
+                            guard !model.isEmpty, model != codexFallback?.model else { return }
+                            Task { await saveCodexModel(model) }
+                        }
+                }
                 Button("Request Accessibility Access") {
                     Task { await perform {
                         let permission = try await Task.detached {
@@ -887,6 +905,8 @@ private struct AccountSettings: View {
             codexFallback = try await Task.detached {
                 try Snapshot.requestPayload(.codexFallbackGet) as CodexFallback
             }.value
+            codexModels = codexFallback?.models ?? []
+            codexModel = codexFallback?.model ?? codexFallback?.default_model ?? ""
         } }
         .sheet(isPresented: $showCodexSetup) {
             VStack(alignment: .leading, spacing: 16) {
@@ -895,6 +915,7 @@ private struct AccountSettings: View {
                 TextField("Codex subscription email", text: $codexEmail)
                 TextField("Codex profile folder", text: $codexProfile)
                 TextField("Claude model IDs, separated by commas", text: $claudeModels)
+                codexModelPicker
                 if let message {
                     Text(message).foregroundStyle(.secondary)
                 }
@@ -909,7 +930,7 @@ private struct AccountSettings: View {
                         Task { await saveCodexFallback(enabled: true) }
                     }
                     .keyboardShortcut(.defaultAction)
-                    .disabled([codexEmail, codexProfile, claudeModels].contains {
+                    .disabled([codexEmail, codexProfile, claudeModels, codexModel].contains {
                         $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     })
                 }
@@ -959,6 +980,27 @@ private struct AccountSettings: View {
         }
     }
 
+    /// Codex models come from Conductor's own catalog. Effort is the model's
+    /// default: the helper verifies it but cannot change it in Conductor.
+    private var codexModelPicker: some View {
+        Picker("Codex model", selection: $codexModel) {
+            ForEach(codexModels) { model in
+                Text("\(model.label) · \(model.effort)").tag(model.id)
+            }
+        }
+        .disabled(codexModels.isEmpty)
+    }
+
+    private func saveCodexModel(_ model: String) async {
+        await perform {
+            codexFallback = try await Task.detached {
+                try Snapshot.requestPayload(
+                    .codexFallbackSet, args: ["enabled": .flag(true), "model": .text(model)]
+                ) as CodexFallback
+            }.value
+        }
+    }
+
     private let codexTranscriptConsent = "When Codex is selected as the fallback, the switcher sends the blocked Claude chat’s transcript to your Codex subscription and continues in a new Conductor chat."
 
     private func saveCodexFallback(enabled: Bool) async {
@@ -967,6 +1009,7 @@ private struct AccountSettings: View {
             args = [
                 "enabled": .flag(true), "email": .text(codexEmail),
                 "profile": .text(codexProfile), "models": .text(claudeModels),
+                "model": .text(codexModel),
             ]
         } else {
             args = ["enabled": .flag(enabled)]
