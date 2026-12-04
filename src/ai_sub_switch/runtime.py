@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 HELPER_NAME = "AI Subscription Switcher Helper.app"
+ROOT = Path.home() / "Library/Application Support/ai-sub-switch"
+STATE_PATH = ROOT / "state.sqlite3"
+CONFIG_PATH = Path.home() / ".config/ai-sub-switch/config.toml"
 
 
 @dataclass(frozen=True)

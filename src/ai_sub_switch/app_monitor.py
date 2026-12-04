@@ -8,13 +8,12 @@ from functools import partial
 from pathlib import Path
 from time import monotonic, sleep
 
-from .adapters.conductor import Conductor
+from .adapters.conductor import Conductor, conductor_version
 from .adapters.conductor_codex import MANAGED_CODEX, verify_managed_executable
 from .adapters.conductor_retry import ConductorRetryAdapter
 from .app_supervisor import bundled_helper_client
 from .backends.claude import Cswap, DefaultClaudeBackend
 from .backends.codex import BoundCodexBackend
-from .cli import detect_version
 from .config import load_config
 from .coordinator import tick_hosts
 from .native_helper import NativeDesktop
@@ -102,7 +101,7 @@ def monitor(config_path: Path, state: Path, *, standalone: bool = False) -> int:
         Path(paths.claude_argv[0]),
         tuple(account for account in config.accounts if account.provider == "claude"),
     )
-    version = detect_version() if desktop else ""
+    version = conductor_version() if desktop else ""
     codex = configured_codex(config, version)
     providers = {"claude": backend}
     if codex is not None:
