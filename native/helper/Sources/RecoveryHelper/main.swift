@@ -18,12 +18,15 @@ if CommandLine.arguments.dropFirst().elementsEqual(["--probe-access"]) {
     exit(0)
 }
 
-if CommandLine.arguments.dropFirst().elementsEqual(["--owned"]) {
-    DispatchQueue.global(qos: .utility).async {
-        var byte: UInt8 = 0
-        while read(STDIN_FILENO, &byte, 1) > 0 {}
-        exit(0)
-    }
+guard CommandLine.arguments.dropFirst().elementsEqual(["--owned"]) else {
+    fputs("Usage: RecoveryHelper --owned | --probe-access\n", stderr)
+    exit(2)
+}
+
+DispatchQueue.global(qos: .utility).async {
+    var byte: UInt8 = 0
+    while read(STDIN_FILENO, &byte, 1) > 0 {}
+    exit(0)
 }
 
 umask(0o077)
@@ -81,7 +84,7 @@ func requireBundledEngine(_ connection: Int32) throws {
           team.range(of: #"\A[A-Z0-9]{10}\z"#, options: .regularExpression) != nil,
           SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid as String: pid] as CFDictionary, [], &peer) == errSecSuccess,
           let peer
-    else { throw HelperError.refused("Continuation requires a signed bundled engine") }
+    else { throw HelperError.refused("Recovery requires the signed bundled engine") }
     let rule = "identifier \"com.ai-sub-switch.engine\" and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
     let engine = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Engine.app")
     guard SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess,
@@ -92,7 +95,7 @@ func requireBundledEngine(_ connection: Int32) throws {
             .map({ $0.resolvingSymlinksInPath().path }).contains((peerPath as URL).resolvingSymlinksInPath().path),
           let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
           Bundle(url: engine)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String == build
-    else { throw HelperError.refused("Continuation engine signature could not be verified") }
+    else { throw HelperError.refused("Recovery engine signature could not be verified") }
 }
 
 func continuationResponse(_ request: ContinuationRequest, ledger: IntentLedger) throws -> [String: Any] {
@@ -141,7 +144,11 @@ func serve(_ connection: Int32, ledger: IntentLedger) {
                 result = try continuationResponse(ContinuationRequest(data: data), ledger: ledger)
             }
         } else {
-            result = try response(Request(data: data), ledger: ledger)
+            let request = try Request(data: data)
+            if request.command != "status" && request.command != "request-access" {
+                try requireBundledEngine(connection)
+            }
+            result = try response(request, ledger: ledger)
         }
     } catch { result = ["version":protocolVersion,"ok":false,"error":String(describing:error)] }
     guard var output = try? JSONSerialization.data(withJSONObject: result) else { return }
