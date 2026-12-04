@@ -1,16 +1,13 @@
 import json
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from ai_sub_switch.domain import Account, BlockedTurn, Config, ModelChoice
-from ai_sub_switch.providers import Cswap
-from ai_sub_switch.rules import select_target
+from ai_sub_switch.backends.claude import Cswap
+from ai_sub_switch.domain import Account
 
 
-def capacity(monkeypatch, age, pct=0):
+def usage(monkeypatch, age, pct=0):
     row = {
         "email": "a@test",
         "usageStatus": "ok",
@@ -23,58 +20,20 @@ def capacity(monkeypatch, age, pct=0):
             returncode=0, stdout=json.dumps({"schemaVersion": 1, "accounts": [row]})
         ),
     )
-    a = Account("a", "A", "claude", "a@test", True)
-    b = Account("b", "B", "claude", "b@test", True)
-    return (a, b), Cswap("/bundled/cswap").usage((a, b))
+    account = Account("a", "A", "claude", "a@test", True)
+    return Cswap("/bundled/cswap").usage((account,))["a"]
 
 
-def turn(account):
-    return BlockedTurn(
-        "w",
-        "s",
-        "t",
-        "e",
-        account,
-        ModelChoice("claude", "sonnet", "high"),
-        datetime.now(UTC),
-        None,
-    )
+def test_cached_reading_within_five_minutes_is_trusted(monkeypatch):
+    reading = usage(monkeypatch, 85)
+    assert reading.state == "ready"
+    assert reading.five_hour_pct == 0
 
 
-def test_backend_cached_alternate_is_available_for_rotation(monkeypatch):
-    accounts, usage = capacity(monkeypatch, 85)
-    selection = select_target(
-        turn("b"),
-        Config(accounts, ("a", "b"), (), Path("unused")),
-        usage,
-        datetime.now(UTC),
-    )
-    assert usage["a"].state == "ready"
-    assert selection.account_id == "a"
-
-
-def test_cached_reading_does_not_erase_a_newer_quota_failure(monkeypatch):
-    failed = turn("a")
-    accounts, usage = capacity(monkeypatch, 30)
-    assert usage["a"].observed_at < failed.observed_at - timedelta(seconds=29)
-    selection = select_target(
-        failed,
-        Config(accounts, ("a", "b"), (), Path("unused")),
-        usage,
-        datetime.now(UTC),
-    )
-    assert selection.kind == "wait"
-    assert selection.account_id is None
+def test_full_window_is_exhausted(monkeypatch):
+    assert usage(monkeypatch, 30, pct=100).state == "exhausted"
 
 
 @pytest.mark.parametrize("age", [301, -1, None])
-def test_untrusted_capacity_is_not_used(monkeypatch, age):
-    accounts, usage = capacity(monkeypatch, age)
-    selection = select_target(
-        turn("b"),
-        Config(accounts, ("a", "b"), (), Path("unused")),
-        usage,
-        datetime.now(UTC),
-    )
-    assert usage["a"].state == "unknown"
-    assert selection.kind == "wait"
+def test_untrusted_capacity_is_unknown(monkeypatch, age):
+    assert usage(monkeypatch, age).state == "unknown"

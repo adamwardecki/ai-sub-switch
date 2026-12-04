@@ -37,11 +37,10 @@ def test_native_handoff_sends_identifiers_without_text_or_ui_targets():
         }
         for command in ("prepare-retry", "retry")
     ]
-    assert handoff.supports_model_change is False
 
 
 def test_missing_native_helper_never_falls_back_to_python_accessibility():
-    from ai_sub_switch.desktop import DesktopUnavailable
+    from ai_sub_switch.errors import DesktopUnavailable
     from ai_sub_switch.native_helper import NativeDesktop
 
     def absent(**kwargs):

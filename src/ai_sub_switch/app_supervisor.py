@@ -13,10 +13,9 @@ from threading import Event, RLock, Thread
 from time import monotonic, sleep
 
 from .config import load_config
-from .migrations import migrate_state
 from .native_helper import EXECUTABLE, IDENTIFIER, HelperClient, verify_app
 from .operations import BusyError, OperationGate
-from .recovery import Queue as LegacyQueue
+from .queue import Queue
 from .runtime import RuntimePaths
 from .service import LABEL, ServiceManager
 
@@ -284,10 +283,8 @@ class RuntimeSupervisor:
             if not host.request(command="status").get("accessibility_trusted"):
                 raise RuntimeError("Grant Accessibility to the bundled helper first")
         if not self.state.exists():
-            with LegacyQueue(self.state):
+            with Queue(self.state):
                 pass
-        if not configured.adapters:
-            migrate_state(config, self.state, "conductor")
         self.monitor = self.spawn(
             (
                 self.paths.engine_argv[0],

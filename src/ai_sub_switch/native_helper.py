@@ -277,8 +277,6 @@ class NativeDesktop:
 
 
 class NativeHandoff:
-    supports_model_change = False
-
     def __init__(self, desktop):
         self.desktop = desktop
 
@@ -391,11 +389,3 @@ class NativeHandoff:
         elif destination is not None:
             raise RuntimeError("Unexpected continuation destination")
         return phase, destination
-
-    def prepare(self, *args):
-        raise RuntimeError(
-            "The native helper supports same-chat Retry only; model/provider handoffs are disabled"
-        )
-
-    def submit(self, *args):
-        raise RuntimeError("The native helper cannot submit arbitrary messages")

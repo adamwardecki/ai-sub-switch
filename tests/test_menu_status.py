@@ -1,7 +1,10 @@
 import json
 from datetime import UTC, datetime
 
-from ai_sub_switch.recovery import Queue
+from test_capability_selection import NOW, TURN
+from test_scoped_queue import TARGET
+
+from ai_sub_switch.queue import Queue
 
 
 def test_menu_status_does_not_create_state(tmp_path):
@@ -47,11 +50,8 @@ backend_ref = "private-backend-reference"
                 }
             ),
         )
-        queue.db.execute(
-            "INSERT INTO recovery VALUES (?, ?, ?, ?, ?)",
-            ("private-session", "private-turn", "{}", "submitting", "private-detail"),
-        )
-        queue.db.commit()
+        queue.add(TURN)
+        assert queue.record_submission(queue.create_intent(TURN, TARGET), NOW)
     before = state.read_bytes()
     assert menu_status(config, state) == {
         "version": 1,

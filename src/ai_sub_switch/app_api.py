@@ -9,7 +9,7 @@ from typing import BinaryIO
 
 from .adapters.conductor_codex import MANAGED_CODEX, verify_managed_executable
 from .app_supervisor import RuntimeSupervisor, bundled_helper_client, has_uncertain
-from .backends.claude import DefaultClaudeBackend
+from .backends.claude import Cswap, DefaultClaudeBackend
 from .backends.codex import BoundCodexBackend
 from .config import ConfigError, load_config
 from .coordinator import switch_account
@@ -23,7 +23,6 @@ from .enrollment import (
 from .legacy_migration import LegacyMigration
 from .menu_status import menu_status, set_menu_pause
 from .operations import BusyError, OperationGate
-from .providers import Cswap
 from .runtime import runtime_paths
 from .setup import (
     codex_fallback_status,

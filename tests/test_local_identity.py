@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from ai_sub_switch.backends.claude import Cswap
 from ai_sub_switch.domain import Account
-from ai_sub_switch.providers import Cswap
 
 
 @pytest.fixture
