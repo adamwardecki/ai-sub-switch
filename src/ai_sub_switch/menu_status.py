@@ -25,16 +25,15 @@ def menu_status(config_path: Path, state_path: Path) -> dict:
         ) as database:
             database.execute("BEGIN")
             version = database.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 2):
+            if version != 1:
                 raise ValueError("Unsupported recovery state version")
-            table = "scoped_recovery" if version == 2 else "recovery"
             settings = dict(
                 database.execute(
                     "SELECT key, value FROM settings WHERE key IN ('active', 'paused', 'monitor')"
                 )
             )
             counts = dict(
-                database.execute(f"SELECT state, COUNT(*) FROM {table} GROUP BY state")
+                database.execute("SELECT state, COUNT(*) FROM recovery GROUP BY state")
             )
         active = settings.get("active")
         pending = counts.get("pending", 0)

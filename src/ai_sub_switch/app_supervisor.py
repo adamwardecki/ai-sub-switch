@@ -57,13 +57,9 @@ def has_uncertain(state: Path) -> bool:
         sqlite3.connect(state.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
     ) as database:
         version = database.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 2):
+        if version != 1:
             raise ValueError("Unsupported recovery state version")
-        query = (
-            "SELECT 1 FROM recovery WHERE state IN ('preparing','retrying','submitting') LIMIT 1"
-            if version == 0
-            else "SELECT 1 FROM scoped_recovery WHERE state IN ('preparing','retrying','submitting') LIMIT 1"
-        )
+        query = "SELECT 1 FROM recovery WHERE state IN ('preparing','retrying','submitting') LIMIT 1"
         return database.execute(query).fetchone() is not None
 
 

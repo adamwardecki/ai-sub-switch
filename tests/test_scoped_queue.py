@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -13,6 +15,30 @@ TARGET = Candidate(
     Binding("claude", ALTERNATE.id, "scope", Path("/claude"), "default", NOW),
     "retry",
 )
+
+
+def test_new_state_is_schema_version_one_with_a_recovery_table(tmp_path):
+    from ai_sub_switch.queue import Queue
+
+    Queue(tmp_path / "state").db.close()
+    with closing(sqlite3.connect(tmp_path / "state")) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        tables = {
+            name
+            for (name,) in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+    assert tables == {"recovery", "settings"}
+
+
+def test_unknown_state_version_is_refused(tmp_path):
+    from ai_sub_switch.queue import Queue
+
+    with closing(sqlite3.connect(tmp_path / "state")) as db:
+        db.execute("PRAGMA user_version = 7")
+    with pytest.raises(ValueError, match="Unsupported"):
+        Queue(tmp_path / "state")
 
 
 def test_scoped_keys_allow_same_turn_on_two_hosts(tmp_path):

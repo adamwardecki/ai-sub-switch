@@ -180,6 +180,6 @@ def test_reconcile_retains_created_draft_for_attention_without_restarting(tmp_pa
         assert not queue.has_uncertain()
         assert not queue.pending()
         state, destination = queue.db.execute(
-            "SELECT state,prepared_destination FROM scoped_recovery"
+            "SELECT state,prepared_destination FROM recovery"
         ).fetchone()
         assert (state, destination) == ("attention", DESTINATION)
