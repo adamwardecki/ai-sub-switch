@@ -14,10 +14,10 @@ from claude_swap.cli import main as cswap_main
 from ai_sub_switch.app_api import serve
 from ai_sub_switch.app_monitor import monitor
 from ai_sub_switch.app_supervisor import watch_parent_pipe
-from ai_sub_switch.cli import DEFAULT_CONFIG, ROOT
 from ai_sub_switch.cli import main as switcher_main
 from ai_sub_switch.menu_status import menu_status, set_menu_pause
 from ai_sub_switch.providers import Cswap
+from ai_sub_switch.runtime import CONFIG_PATH, STATE_PATH
 
 
 def main() -> int | None:
@@ -35,18 +35,15 @@ def main() -> int | None:
             Path(args[1]), Path(args[2]), standalone=args[0].endswith("-standalone")
         )
     if args == ["app-server"]:
-        serve(
-            sys.stdin.buffer, sys.stdout.buffer, DEFAULT_CONFIG, ROOT / "state.sqlite3"
-        )
+        serve(sys.stdin.buffer, sys.stdout.buffer, CONFIG_PATH, STATE_PATH)
         return 0
     if args in (["menu-status"], ["menu-pause"], ["menu-resume"]):
-        state_path = ROOT / "state.sqlite3"
         try:
             if args != ["menu-status"]:
-                if not menu_status(DEFAULT_CONFIG, state_path)["can_control"]:
+                if not menu_status(CONFIG_PATH, STATE_PATH)["can_control"]:
                     return 1
-                set_menu_pause(state_path, args == ["menu-pause"])
-            print(json.dumps(menu_status(DEFAULT_CONFIG, state_path)))
+                set_menu_pause(STATE_PATH, args == ["menu-pause"])
+            print(json.dumps(menu_status(CONFIG_PATH, STATE_PATH)))
         except (OSError, ValueError, TypeError, sqlite3.Error):
             print("Could not read local switcher status.", file=sys.stderr)
             return 1

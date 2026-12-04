@@ -16,9 +16,9 @@ from uuid import UUID
 
 from .contracts import PreparedAction
 from .errors import DesktopUnavailable
+from .runtime import ROOT
 from .service import ServiceManager
 
-ROOT = Path.home() / "Library/Application Support/ai-sub-switch"
 APP = Path.home() / "Applications/AI Subscription Switcher Helper.app"
 IDENTIFIER = "com.ai-sub-switch.helper"
 EXECUTABLE = "RecoveryHelper"

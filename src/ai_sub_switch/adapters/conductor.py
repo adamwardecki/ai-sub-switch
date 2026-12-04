@@ -1,6 +1,7 @@
 """Read-only observation and recovery receipts for local Conductor chats."""
 
 import json
+import plistlib
 import re
 import sqlite3
 from contextlib import closing
@@ -9,6 +10,13 @@ from pathlib import Path
 
 from ..contracts import Receipt, RecoveryIntent
 from ..domain import BlockedTurn, ModelChoice
+
+CONDUCTOR_APP = Path("/Applications/Conductor.app")
+
+
+def conductor_version(app: Path = CONDUCTOR_APP) -> str:
+    with (app / "Contents/Info.plist").open("rb") as stream:
+        return plistlib.load(stream)["CFBundleShortVersionString"]
 
 
 def continuation_prompt(intent_id: str) -> str:

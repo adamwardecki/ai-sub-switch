@@ -20,11 +20,10 @@ from .desktop import Desktop, Handoff
 from .operations import BusyError, OperationGate
 from .providers import Codex, Cswap, resolve_cswap
 from .recovery import Conductor, Queue
-from .runtime import runtime_paths
+from .runtime import CONFIG_PATH as DEFAULT_CONFIG
+from .runtime import ROOT, runtime_paths
 
 HOME = Path.home()
-ROOT = HOME / "Library/Application Support/ai-sub-switch"
-DEFAULT_CONFIG = HOME / ".config/ai-sub-switch/config.toml"
 APP = Path("/Applications/Conductor.app/Contents/Info.plist")
 DEFAULT_CODEX = HOME / "Library/Application Support/com.conductor.app/bin/codex"
 
