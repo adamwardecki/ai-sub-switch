@@ -167,7 +167,7 @@ def test_failed_restart_holds_the_turn_without_recording_a_send(tmp_path):
     with Queue(tmp_path / "state") as queue:
         assert not queue.has_uncertain()
         assert queue.db.execute(
-            "SELECT state, submitted_at FROM scoped_recovery"
+            "SELECT state, submitted_at FROM recovery"
         ).fetchone() == (
             "attention",
             None,
@@ -186,16 +186,17 @@ def test_held_turn_is_released_once_the_chat_moves_on(tmp_path):
     run_tick(tmp_path, host, config(), claude, Backend())
     run_tick(tmp_path, host, config(), claude, Backend())
     with Queue(tmp_path / "state") as queue:
-        assert queue.db.execute("SELECT state FROM scoped_recovery").fetchone() == (
+        assert queue.db.execute("SELECT state FROM recovery").fetchone() == (
             "attention",
         )
 
     host.moved_on = True
     run_tick(tmp_path, host, config(), claude, Backend())
     with Queue(tmp_path / "state") as queue:
-        assert queue.db.execute(
-            "SELECT state, detail FROM scoped_recovery"
-        ).fetchone() == ("cancelled", "The chat moved on after recovery was held")
+        assert queue.db.execute("SELECT state, detail FROM recovery").fetchone() == (
+            "cancelled",
+            "The chat moved on after recovery was held",
+        )
         assert not queue.pending()
     assert not host.submitted
 

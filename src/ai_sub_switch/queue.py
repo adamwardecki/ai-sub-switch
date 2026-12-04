@@ -67,14 +67,14 @@ def decode_candidate(payload: str) -> Candidate:
 
 
 SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS scoped_recovery (
+    """CREATE TABLE IF NOT EXISTS recovery (
            recovery_key TEXT PRIMARY KEY, origin_key TEXT NOT NULL,
            payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
            detail TEXT NOT NULL DEFAULT '', intent_id TEXT UNIQUE, candidate TEXT,
            prepared_destination TEXT, submitted_at TEXT
        )""",
     """CREATE INDEX IF NOT EXISTS recovery_origin_submission
-       ON scoped_recovery(origin_key, submitted_at)""",
+       ON recovery(origin_key, submitted_at)""",
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 )
 
@@ -89,18 +89,11 @@ class Queue:
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 version = self.db.execute("PRAGMA user_version").fetchone()[0]
-                if (
-                    version == 0
-                    and self.db.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery'"
-                    ).fetchone()
-                ):
-                    raise ValueError("Recovery state requires migration")
-                if version not in (0, 2):
+                if version not in (0, 1):
                     raise ValueError("Unsupported recovery state version")
                 for statement in SCHEMA:
                     self.db.execute(statement)
-                self.db.execute("PRAGMA user_version = 2")
+                self.db.execute("PRAGMA user_version = 1")
         except BaseException:
             self.db.close()
             raise
@@ -137,7 +130,7 @@ class Queue:
                 turn = replace(turn, origin_key=decode_key(origin))
             return (
                 self.db.execute(
-                    "INSERT OR IGNORE INTO scoped_recovery(recovery_key,origin_key,payload) VALUES(?,?,?)",
+                    "INSERT OR IGNORE INTO recovery(recovery_key,origin_key,payload) VALUES(?,?,?)",
                     (
                         encode_key(key),
                         encode_key(turn.origin_key or key),
@@ -151,14 +144,14 @@ class Queue:
         return [
             _decode(row[0])
             for row in self.db.execute(
-                "SELECT payload FROM scoped_recovery WHERE state='pending' ORDER BY rowid"
+                "SELECT payload FROM recovery WHERE state='pending' ORDER BY rowid"
             )
         ]
 
     def cancel(self, turn: BlockedTurn, reason: str) -> None:
         with self.db:
             self.db.execute(
-                "UPDATE scoped_recovery SET state='cancelled', detail=? WHERE recovery_key=? AND state='pending'",
+                "UPDATE recovery SET state='cancelled', detail=? WHERE recovery_key=? AND state='pending'",
                 (reason, encode_key(recovery_key(turn))),
             )
 
@@ -167,7 +160,7 @@ class Queue:
         intent = RecoveryIntent(uuid4().hex, key, turn.origin_key or key, candidate)
         with self.db:
             count = self.db.execute(
-                """UPDATE scoped_recovery SET state='preparing',intent_id=?,candidate=?
+                """UPDATE recovery SET state='preparing',intent_id=?,candidate=?
                    WHERE recovery_key=? AND origin_key=? AND state='pending'""",
                 (
                     intent.id,
@@ -184,7 +177,7 @@ class Queue:
         cutoff = (now.astimezone(UTC) - timedelta(minutes=5)).isoformat()
         return (
             self.db.execute(
-                "SELECT count(*) FROM scoped_recovery WHERE origin_key=? AND submitted_at>?",
+                "SELECT count(*) FROM recovery WHERE origin_key=? AND submitted_at>?",
                 (encode_key(origin), cutoff),
             ).fetchone()[0]
             < 3
@@ -193,7 +186,7 @@ class Queue:
     def hold_prepared_retry(self, intent: RecoveryIntent, reason: str) -> None:
         with self.db:
             self.db.execute(
-                """UPDATE scoped_recovery SET state='attention', detail=?
+                """UPDATE recovery SET state='attention', detail=?
                    WHERE recovery_key=? AND intent_id=? AND state='preparing'""",
                 (reason, encode_key(intent.key), intent.id),
             )
@@ -216,7 +209,7 @@ class Queue:
                 return False
             return (
                 self.db.execute(
-                    """UPDATE scoped_recovery SET state='submitting',submitted_at=?,prepared_destination=?,detail=?
+                    """UPDATE recovery SET state='submitting',submitted_at=?,prepared_destination=?,detail=?
                    WHERE intent_id=? AND recovery_key=? AND origin_key=? AND state='preparing'""",
                     (
                         now.astimezone(UTC).isoformat(),
@@ -241,7 +234,7 @@ class Queue:
                 destination,
             )
             for key, origin, intent_id, candidate, detail, destination in self.db.execute(
-                """SELECT recovery_key,origin_key,intent_id,candidate,detail,prepared_destination FROM scoped_recovery
+                """SELECT recovery_key,origin_key,intent_id,candidate,detail,prepared_destination FROM recovery
                    WHERE state IN ('preparing','submitting','retrying') AND intent_id IS NOT NULL
                    ORDER BY rowid"""
             )
@@ -266,7 +259,7 @@ class Queue:
         with self.db:
             self.db.execute(
                 """
-                UPDATE scoped_recovery SET state='attention',detail=?,
+                UPDATE recovery SET state='attention',detail=?,
                     prepared_destination=COALESCE(prepared_destination,?)
                 WHERE intent_id=? AND recovery_key=? AND candidate=?
                 AND ((state='preparing' AND prepared_destination IS NULL)
@@ -287,14 +280,14 @@ class Queue:
         return [
             decode_key(row[0])
             for row in self.db.execute(
-                "SELECT recovery_key FROM scoped_recovery WHERE state='attention' ORDER BY rowid"
+                "SELECT recovery_key FROM recovery WHERE state='attention' ORDER BY rowid"
             )
         ]
 
     def rows(self) -> list[dict[str, str]]:
         result = []
         for raw, state, detail in self.db.execute(
-            "SELECT recovery_key,state,detail FROM scoped_recovery ORDER BY rowid"
+            "SELECT recovery_key,state,detail FROM recovery ORDER BY rowid"
         ):
             key = decode_key(raw)
             result.append(
@@ -314,12 +307,12 @@ class Queue:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             held = self.db.execute(
-                "SELECT recovery_key FROM scoped_recovery WHERE state='attention' ORDER BY rowid"
+                "SELECT recovery_key FROM recovery WHERE state='attention' ORDER BY rowid"
             ).fetchall()
             for (raw,) in held:
                 if decode_key(raw).session_id == session_id:
                     moved += self.db.execute(
-                        "UPDATE scoped_recovery SET state='pending', detail=? WHERE recovery_key=? AND state='attention'",
+                        "UPDATE recovery SET state='pending', detail=? WHERE recovery_key=? AND state='attention'",
                         ("Recheck requested", raw),
                     ).rowcount
         return moved
@@ -328,7 +321,7 @@ class Queue:
         with self.db:
             return (
                 self.db.execute(
-                    "UPDATE scoped_recovery SET state='cancelled', detail=? WHERE recovery_key=? AND state='attention'",
+                    "UPDATE recovery SET state='cancelled', detail=? WHERE recovery_key=? AND state='attention'",
                     (reason, encode_key(key)),
                 ).rowcount
                 == 1
@@ -337,7 +330,7 @@ class Queue:
     def has_uncertain(self) -> bool:
         return (
             self.db.execute(
-                "SELECT 1 FROM scoped_recovery WHERE state IN ('preparing','submitting','retrying') LIMIT 1"
+                "SELECT 1 FROM recovery WHERE state IN ('preparing','submitting','retrying') LIMIT 1"
             ).fetchone()
             is not None
         )
@@ -364,7 +357,7 @@ class Queue:
         with self.db:
             updated = (
                 self.db.execute(
-                    """UPDATE scoped_recovery SET state='verified', detail=?
+                    """UPDATE recovery SET state='verified', detail=?
                    WHERE recovery_key=? AND intent_id=? AND candidate=? AND state='submitting'
                    AND (prepared_destination IS NULL OR prepared_destination=?)""",
                     (
