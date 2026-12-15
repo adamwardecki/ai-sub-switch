@@ -189,6 +189,11 @@ Conductor adapter, and an explicit source-model mapping to
 order. The current helper supports this model and effort on the
 verified Conductor 0.100.0 and managed Codex 0.169.0 route.
 
+*Historical:* the fixed `gpt-6.2-sol`/`high` target and the pinned Conductor
+and Codex versions above describe the November 2026 feasibility build. Since
+release 1.0 (Pieces 3 and 3b) target models and efforts come from Conductor's
+model catalog and probes replace version allow-lists.
+
 ## Live signed helper acceptance
 
 On November 29, the signed helper continued a disposable Claude chat after a

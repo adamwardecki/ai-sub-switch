@@ -15,7 +15,8 @@ def test_example_encodes_two_claude_accounts_and_codex():
         "claude",
         "codex",
     ]
-    assert any(mapping.target.provider == "codex" for mapping in config.mappings)
+    directions = {(m.source_provider, m.destination_provider) for m in config.mappings}
+    assert directions == {("claude", "codex"), ("codex", "claude")}
     assert config.handoff is True
 
 
