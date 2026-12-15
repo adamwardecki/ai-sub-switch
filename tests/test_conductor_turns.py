@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import UTC, datetime
 
 from conductor_db import CLAUDE_LIMIT, add_agent_event, add_chat, add_user_turn, make_db
@@ -35,3 +36,27 @@ def test_latest_turn_is_the_latest_sent_user_message(tmp_path):
     assert observer.latest_turn("s1") == ("ws", "t1")
     add_user_turn(path, "s1", "t2")
     assert observer.latest_turn("s1") == ("ws", "t2")
+
+
+def test_a_newer_sent_turn_hides_the_block(tmp_path):
+    path = blocked_claude(tmp_path)
+    add_user_turn(path, "s1", "t2")
+    assert Conductor(path).blocked("s1", SINCE, {"claude": "acct"}) is None
+
+
+def test_an_unreadable_newest_user_message_hides_the_block(tmp_path):
+    path = blocked_claude(tmp_path)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO session_events VALUES('bad','s1',99,'userMessage',"
+            "'not json','2026-12-15T10:01:00Z',NULL)"
+        )
+    observer = Conductor(path)
+    assert observer.blocked("s1", SINCE, {"claude": "acct"}) is None
+    assert observer.latest_turn("s1") == ("ws", None)
+
+
+def test_a_chat_of_another_agent_type_is_not_blocked(tmp_path):
+    assert (
+        Conductor(blocked_claude(tmp_path)).blocked("s1", SINCE, {"codex": "x"}) is None
+    )

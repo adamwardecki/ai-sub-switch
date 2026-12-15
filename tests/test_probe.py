@@ -26,7 +26,14 @@ def database(tmp_path, schema=SCHEMA, events=()):
 
 def test_detect_accepts_the_expected_schema_and_events(tmp_path):
     event = json.dumps({"turnId": "t", "rawPayload": {"type": "assistant"}})
-    assert probe_detect(database(tmp_path, events=[event])) == Probe(True)
+    path = database(tmp_path, events=[event])
+    user = json.dumps({"turnId": "t", "state": "sent", "message": "hi"})
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO session_events(event_type, content) VALUES('userMessage', ?)",
+            (user,),
+        )
+    assert probe_detect(path) == Probe(True)
 
 
 def test_detect_reports_a_missing_column(tmp_path):

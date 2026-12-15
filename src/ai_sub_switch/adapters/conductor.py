@@ -53,23 +53,28 @@ def quota_failure(events):
 EFFORT_COLUMN = {"claude": "claude_effort_level", "codex": "codex_thinking_level"}
 
 
-def _user_turns(db, session_id, *, sent_only):
-    """User turns live in session_events since Conductor 0.103.0."""
-    sent = "AND json_extract(content,'$.state')='sent'" if sent_only else ""
-    row = db.execute(
-        f"""
-        SELECT json_extract(content,'$.turnId') turn_id,
-               json_extract(content,'$.state') state
+def _latest_user_turn(db, session_id, *, sent_only):
+    """Turn id of the newest user message (or newest sent one), read from
+    session_events since Conductor 0.103.0. An unreadable row fails closed."""
+    rows = db.execute(
+        """
+        SELECT CASE WHEN json_valid(content)
+                    THEN json_extract(content,'$.turnId') END turn_id,
+               CASE WHEN json_valid(content)
+                    THEN json_extract(content,'$.state') END state
         FROM session_events WHERE session_id=? AND event_type='userMessage'
-        AND reverted_at IS NULL AND json_valid(content) {sent}
-        ORDER BY session_index DESC LIMIT 1
+        AND reverted_at IS NULL
+        ORDER BY session_index DESC
         """,
         (session_id,),
-    ).fetchone()
-    if row is None or row["state"] != "sent":
-        return None
-    turn = row["turn_id"]
-    return turn if isinstance(turn, str) and turn else None
+    )
+    for row in rows:
+        if row["state"] == "sent":
+            turn = row["turn_id"]
+            return turn if isinstance(turn, str) and turn else None
+        if row["state"] is None or not sent_only:
+            return None
+    return None
 
 
 class Conductor:
@@ -127,7 +132,7 @@ class Conductor:
                 or row["is_hidden"]
             ):
                 return None
-            turn_id = _user_turns(db, session_id, sent_only=False)
+            turn_id = _latest_user_turn(db, session_id, sent_only=False)
             if turn_id is None:
                 return None
             events = db.execute(
@@ -185,7 +190,9 @@ class Conductor:
             ).fetchone()
             if not row or row["is_hidden"] or row["workspace_state"] != "ready":
                 return None
-            return row["workspace_id"], _user_turns(db, session_id, sent_only=True)
+            return row["workspace_id"], _latest_user_turn(
+                db, session_id, sent_only=True
+            )
 
     def sessions(self):
         with self._connect() as db:
@@ -261,6 +268,8 @@ class Conductor:
         with self._connect() as db:
             sent = db.execute(
                 f"""
+                -- MATERIALIZED with CASE guards: SQLite may evaluate json_extract
+                -- before json_valid and raise "malformed JSON".
                 WITH sent AS MATERIALIZED (
                     SELECT event_id, session_id,
                            CASE WHEN json_valid(content)
@@ -271,6 +280,7 @@ class Conductor:
                                 THEN json_extract(content,'$.message') END message
                     FROM session_events
                     WHERE event_type='userMessage' AND reverted_at IS NULL
+                        AND session_id IN (?, ?)
                 )
                 SELECT e.event_id, e.message, e.turn
                 FROM sessions d JOIN workspaces w ON w.local_id=d.workspace_id
@@ -289,6 +299,8 @@ class Conductor:
                 LIMIT 2
                 """,
                 (
+                    destination,
+                    key.session_id,
                     destination,
                     key.workspace_id,
                     model.provider,
