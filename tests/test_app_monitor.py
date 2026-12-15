@@ -95,7 +95,8 @@ def test_adapter_reports_detect_probe_and_gates_retry_on_it(tmp_path):
     status = adapter.detect()
     assert status.compatible is False and status.reason == "changed"
     turn = SimpleNamespace(source=SimpleNamespace(provider="claude"))
-    probes["codex"] = Probe(False, "off")
+    probes["handoff_codex"] = Probe(False, "off")
+    probes["handoff_claude"] = Probe(False, "off")
     assert adapter.capabilities(turn).same_chat_retry is True
     probes["retry"] = Probe(False, "Retry off")
     assert adapter.capabilities(turn).same_chat_retry is False
@@ -115,10 +116,71 @@ def test_live_checks_turn_retry_off_without_a_trusted_helper():
     live, running, trusted = live_checks(probes, desktop)
     assert running is True and trusted is False
     assert "Accessibility" in live["retry"].reason
-    assert not live["codex"].ok
+    assert not live["handoff_codex"].ok and not live["handoff_claude"].ok
     desktop.trusted = lambda: True
     live, _, _ = live_checks(probes, desktop)
     assert live["retry"].ok and live["switch"].ok
-    assert live["codex"].reason == "Codex handoff is not set up"
+    assert live["handoff_codex"].reason == "Handoff to Codex is not set up"
+    assert live["handoff_claude"].reason == "Handoff to Claude is not set up"
     live, running, trusted = live_checks(probes, None)
     assert running is None and live["retry"].ok
+
+
+def test_watched_files_include_the_catalog(monkeypatch, tmp_path):
+    from ai_sub_switch import app_monitor, catalog
+
+    monkeypatch.setattr(catalog, "CATALOG", tmp_path / "catalog.json")
+    assert tmp_path / "catalog.json" in app_monitor.watched_files()
+
+
+def test_live_checks_keep_a_failing_static_handoff_off():
+    from ai_sub_switch.app_monitor import live_checks
+    from ai_sub_switch.probe import Probe, ProbeSet
+
+    ok = Probe(True)
+    bad = Probe(False, "Handoff to Claude needs a Codex account")
+    probes = ProbeSet(
+        lambda: {
+            "detect": ok,
+            "switch": ok,
+            "retry": ok,
+            "handoff_codex": ok,
+            "handoff_claude": bad,
+        },
+        watched=lambda: (),
+    )
+    probes.refresh()
+    live, _, _ = live_checks(probes, None)
+    assert live["handoff_claude"] == bad and live["handoff_codex"].ok
+
+
+def test_static_and_live_checks_say_handoff_is_off_when_it_is_off(tmp_path):
+    from ai_sub_switch.app_monitor import live_checks, static_checks
+    from ai_sub_switch.domain import Config
+    from ai_sub_switch.probe import Probe, ProbeSet
+
+    backend = SimpleNamespace(switcher=SimpleNamespace(_local_identity=lambda: None))
+    off = Probe(False, "Handoff is off")
+    config = Config((), (), (), tmp_path / "x.db", handoff=False)
+    checks = static_checks(config, backend)
+    assert checks["handoff_codex"] == off and checks["handoff_claude"] == off
+    on = static_checks(Config((), (), (), tmp_path / "x.db", handoff=True), backend)
+    assert off not in (on["handoff_codex"], on["handoff_claude"])
+    # An untrusted helper turns Retry off; handoff still reads as off.
+    ok = Probe(True)
+    probes = ProbeSet(
+        lambda: {
+            "detect": ok,
+            "switch": ok,
+            "retry": ok,
+            "handoff_codex": off,
+            "handoff_claude": off,
+        },
+        watched=lambda: (),
+    )
+    probes.refresh()
+    desktop = _Desktop([BACKGROUND])
+    desktop.trusted = lambda: False
+    live, _, _ = live_checks(probes, desktop)
+    assert not live["retry"].ok
+    assert live["handoff_codex"] == off and live["handoff_claude"] == off

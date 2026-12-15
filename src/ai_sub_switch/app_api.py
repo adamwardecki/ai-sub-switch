@@ -7,12 +7,11 @@ import subprocess
 from pathlib import Path
 from typing import BinaryIO
 
-from .adapters.conductor_codex import verify_managed_executable
-from .adapters.managed import managed_binary
+from .adapters.managed import managed_version
+from .app_monitor import codex_backend
 from .app_supervisor import RuntimeSupervisor, has_uncertain
 from .backends.claude import Cswap, DefaultClaudeBackend
-from .backends.codex import BoundCodexBackend
-from .catalog import CatalogError, load_codex_catalog
+from .catalog import load_catalog
 from .config import ConfigError, load_config
 from .coordinator import switch_account
 from .enrollment import (
@@ -25,11 +24,7 @@ from .enrollment import (
 from .menu_status import menu_status, set_menu_pause
 from .operations import BusyError, OperationGate
 from .runtime import runtime_paths
-from .setup import (
-    codex_fallback_status,
-    rename_account,
-    set_codex_fallback,
-)
+from .setup import handoff_status, rename_account, set_handoff
 
 INPUT_LIMIT = 64 * 1024
 OUTPUT_LIMIT = 1024 * 1024
@@ -46,8 +41,8 @@ COMMANDS = frozenset(
         "pause",
         "resume",
         "config.validate",
-        "codex-fallback.get",
-        "codex-fallback.set",
+        "handoff.get",
+        "handoff.set",
         "recovery.status",
         "recovery.authorize",
         "recovery.start",
@@ -68,27 +63,6 @@ def _claude_backend() -> DefaultClaudeBackend:
     )
 
 
-def _codex_backend(config):
-    """The single configured Codex subscription, or None when not set up."""
-    accounts = [a for a in config.accounts if a.enabled and a.provider == "codex"]
-    profiles = {
-        adapter.codex_profile
-        for adapter in config.adapters
-        if adapter.enabled and adapter.codex_profile is not None
-    }
-    if len(accounts) != 1 or accounts[0].organization_id or len(profiles) != 1:
-        return None
-    try:
-        return BoundCodexBackend(
-            managed_binary("codex"),
-            profiles.pop(),
-            accounts[0],
-            validate_executable=verify_managed_executable,
-        )
-    except (OSError, ValueError):
-        return None
-
-
 def _dispatch(
     command: str, args: dict, config: Path, state: Path, supervisor: RuntimeSupervisor
 ) -> dict:
@@ -102,7 +76,7 @@ def _dispatch(
         "diagnostics",
         "accounts.list",
         "recovery.status",
-        "codex-fallback.get",
+        "handoff.get",
     }:
         raise BusyError("An update check owns recovery")
     if command == "recovery.status":
@@ -151,40 +125,33 @@ def _dispatch(
     if command == "config.validate":
         load_config(config)
         return {"valid": True}
-    if command == "codex-fallback.get":
+    if command == "handoff.get":
         status = (
-            codex_fallback_status(load_config(config))
+            handoff_status(load_config(config))
             if config.exists()
-            else {"enabled": False, "configured": False, "model": None}
+            else {"enabled": False, "configured": False, "model": None, "to_claude": []}
         )
-        try:
-            catalog = load_codex_catalog()
-        except CatalogError:
-            return {**status, "models": [], "default_model": None}
+        codex_models, default_model = _catalog_models(lambda: load_catalog("codex"))
+        claude_models, default_claude_model = _catalog_models(
+            lambda: load_catalog("claude", managed_version("claude"))
+        )
         return {
             **status,
-            "models": [
-                {
-                    "id": model.id,
-                    "label": model.label,
-                    "effort": catalog.effort_labels.get(
-                        model.default_effort, model.default_effort
-                    ),
-                }
-                for model in catalog.selectable()
-            ],
-            "default_model": catalog.default_model,
+            "codex_models": codex_models,
+            "claude_models": claude_models,
+            "default_model": default_model,
+            "default_claude_model": default_claude_model,
         }
-    if command == "codex-fallback.set":
+    if command == "handoff.set":
         with supervisor.edit_policy(config):
-            return set_codex_fallback(config, **args)
+            return set_handoff(config, **args)
     if command == "quota.read":
         if not config.exists():
             return {"accounts": []}
         loaded = load_config(config)
         accounts = tuple(a for a in loaded.accounts if a.provider == "claude")
         readings = _claude_backend().usage_many(accounts) if accounts else {}
-        codex = _codex_backend(loaded)
+        codex = codex_backend(loaded)
         if codex is not None:
             try:
                 readings[codex.account.id] = codex.usage(codex.account, codex.binding())
@@ -224,6 +191,26 @@ def _dispatch(
     return status
 
 
+def _catalog_models(load) -> tuple[list[dict], str | None]:
+    """A harness's picker models for the settings, or none when unreadable."""
+    try:
+        catalog = load()
+    except (OSError, ValueError, RuntimeError):
+        # CatalogError is a ValueError; managed_version raises OSError,
+        # ValueError, or RuntimeError for a symlink loop on Python 3.12.
+        return [], None
+    return [
+        {
+            "id": model.id,
+            "label": model.label,
+            "effort": catalog.effort_labels.get(
+                model.default_effort, model.default_effort
+            ),
+        }
+        for model in catalog.selectable()
+    ], catalog.default_model
+
+
 def _response(id_: str, data: dict | None = None, code: str | None = None) -> dict:
     return {
         "version": 1,
@@ -251,13 +238,21 @@ def _valid_args(command: str, args: object) -> bool:
         )
     if command == "maintenance.end":
         return args.keys() == {"lease"} and isinstance(args["lease"], str)
-    if command == "codex-fallback.set":
+    if command == "handoff.set":
         return type(args.get("enabled")) is bool and (
             args.keys() == {"enabled"}
             or (
                 args["enabled"]
                 and args.keys() == {"enabled", "model"}
                 and isinstance(args["model"], str)
+            )
+            or (
+                args["enabled"]
+                and args.keys() == {"enabled", "source", "target"}
+                and all(
+                    isinstance(args[key], str) and args[key].strip()
+                    for key in ("source", "target")
+                )
             )
             or (
                 args["enabled"]
@@ -322,8 +317,8 @@ def _handle(
     except EnrollmentUncertain:
         return _response(id_, code="uncertain")
     except ConfigError:
-        if command == "codex-fallback.set":
-            return _response(id_, code="codex_setup_invalid")
+        if command == "handoff.set":
+            return _response(id_, code="handoff_setup_invalid")
         return _response(id_, code="backend_failed")
     except (
         OSError,

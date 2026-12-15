@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 from time import monotonic, sleep
 
+from . import catalog
 from .adapters.conductor import Conductor
 from .adapters.conductor_codex import verify_managed_executable
 from .adapters.conductor_retry import ConductorRetryAdapter
@@ -20,16 +21,18 @@ from .coordinator import tick_hosts
 from .native_helper import NativeDesktop
 from .operations import OperationGate
 from .probe import (
+    HANDOFF_OFF,
     Probe,
     ProbeSet,
-    probe_codex,
     probe_detect,
+    probe_handoff_claude,
+    probe_handoff_codex,
     probe_retry,
     probe_switch,
 )
 from .queue import Queue
 from .runtime import runtime_paths
-from .setup import codex_target
+from .setup import claude_targets, codex_account_ready, codex_target
 from .standalone import tick_standalone
 
 
@@ -43,7 +46,13 @@ def conductor_busy(observer: Conductor) -> bool | None:
 
 
 def configured_codex(config):
-    if "codex" not in config.handoff_consent:
+    """The Codex backend the monitor recovers with; None while handoff is off."""
+    return codex_backend(config) if config.handoff else None
+
+
+def codex_backend(config):
+    """The single configured Codex subscription, or None when not set up."""
+    if not codex_account_ready(config):
         return None
     accounts = [
         item for item in config.accounts if item.enabled and item.provider == "codex"
@@ -51,10 +60,8 @@ def configured_codex(config):
     profiles = {
         adapter.codex_profile
         for adapter in config.adapters
-        if adapter.enabled and adapter.codex_profile is not None
+        if adapter.enabled and adapter.codex_profile
     }
-    if len(accounts) != 1 or accounts[0].organization_id or len(profiles) != 1:
-        return None
     try:
         return BoundCodexBackend(
             managed_binary("codex"),
@@ -102,7 +109,12 @@ def pause_between_ticks(desktop, queue, *, sleep=sleep, clock=monotonic) -> None
 
 
 def watched_files() -> tuple[Path, ...]:
-    return (APP / "Contents/Info.plist", DATA / "bin/claude", DATA / "bin/codex")
+    return (
+        APP / "Contents/Info.plist",
+        DATA / "bin/claude",
+        DATA / "bin/codex",
+        catalog.CATALOG,
+    )
 
 
 def static_checks(config, backend) -> dict[str, Probe]:
@@ -115,11 +127,25 @@ def static_checks(config, backend) -> dict[str, Probe]:
     claude = tuple(a for a in config.accounts if a.provider == "claude" and a.enabled)
     switch = probe_switch(claude, backend.switcher._local_identity())
     retry = probe_retry(detect, helper=(True, True))
+    if not config.handoff:
+        return {
+            "detect": detect,
+            "switch": switch,
+            "retry": retry,
+            "handoff_codex": HANDOFF_OFF,
+            "handoff_claude": HANDOFF_OFF,
+        }
     return {
         "detect": detect,
         "switch": switch,
         "retry": retry,
-        "codex": probe_codex(retry, codex_target(config)),
+        "handoff_codex": probe_handoff_codex(retry, codex_target(config)),
+        "handoff_claude": probe_handoff_claude(
+            retry,
+            claude_targets(config),
+            codex_ready=codex_account_ready(config),
+            claude_ready=bool(claude),
+        ),
     }
 
 
@@ -137,9 +163,10 @@ def live_checks(
             live["retry"] = probe_retry(
                 live["detect"], lambda: None, helper=(running, trusted)
             )
-    if not live["retry"].ok:
-        live["codex"] = Probe(False, "Codex handoff needs Retry in Conductor")
-    live.setdefault("codex", Probe(False, "Codex handoff is not set up"))
+    for name, side in (("handoff_codex", "Codex"), ("handoff_claude", "Claude")):
+        if not live["retry"].ok and live.get(name) != HANDOFF_OFF:
+            live[name] = Probe(False, f"Handoff to {side} needs Retry in Conductor")
+        live.setdefault(name, Probe(False, f"Handoff to {side} is not set up"))
     return live, running, trusted
 
 

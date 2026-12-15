@@ -30,3 +30,10 @@ def test_binary_outside_agent_binaries_is_refused(tmp_path):
 def test_missing_binary_is_refused(tmp_path):
     with pytest.raises(OSError):
         managed_binary("codex", data=tmp_path)
+
+
+def test_managed_version_is_the_version_folder(tmp_path):
+    from ai_sub_switch.adapters.managed import managed_version
+
+    install(tmp_path, "claude", "2.1.332")
+    assert managed_version("claude", data=tmp_path) == "2.1.332"

@@ -167,8 +167,8 @@ private struct Snapshot: Decodable, Sendable {
         case recoveryStatus = "recovery.status"
         case recoveryAuthorize = "recovery.authorize"
         case recoveryStart = "recovery.start"
-        case codexFallbackGet = "codex-fallback.get"
-        case codexFallbackSet = "codex-fallback.set"
+        case handoffGet = "handoff.get"
+        case handoffSet = "handoff.set"
         case standaloneStart = "recovery.standalone"
         case recoveryStop = "recovery.stop"
         case maintenanceBegin = "maintenance.begin"
@@ -197,7 +197,7 @@ private struct Snapshot: Decodable, Sendable {
             case "login_required": "Sign in to Claude Code, then try again."
             case "identity_changed": "The active Claude login changed. Review it again."
             case "uncertain": "Check the previous recovery or enrollment before trying again."
-            case "codex_setup_invalid": "Check the Codex subscription email, profile folder, and Claude model IDs."
+            case "handoff_setup_invalid": "Check the Codex subscription email, profile folder, Claude model IDs, and the models chats continue in."
             default: "Couldn’t complete the request. Check the local configuration."
             }
         }
@@ -701,18 +701,29 @@ private struct AccountSettings: View {
         let helper_error: String?
     }
 
-    private struct CodexModel: Decodable, Sendable, Identifiable {
+    private struct CatalogModel: Decodable, Sendable, Identifiable {
         let id: String
         let label: String
         let effort: String
     }
 
-    private struct CodexFallback: Decodable, Sendable {
+    /// One Codex model (or "*" for any other) and the Claude model it continues in.
+    private struct Route: Decodable, Sendable, Identifiable {
+        let source: String
+        let target: String
+        var id: String { source }
+    }
+
+    /// `handoff.get` fills the catalogs; `handoff.set` replies without them.
+    private struct Handoff: Decodable, Sendable {
         let enabled: Bool
         let configured: Bool
         let model: String?
-        let models: [CodexModel]?
+        let to_claude: [Route]?
+        let codex_models: [CatalogModel]?
+        let claude_models: [CatalogModel]?
         let default_model: String?
+        let default_claude_model: String?
     }
 
     private struct Permission: Decodable, Sendable {
@@ -723,14 +734,15 @@ private struct AccountSettings: View {
     @State private var recovery: RecoveryStatus?
     @AppStorage(RecoveryPreference.enabled) private var conductorRecoveryEnabled = false
     @State private var confirmStandalone = false
-    @State private var codexFallback: CodexFallback?
-    @State private var confirmCodexFallback = false
+    @State private var handoff: Handoff?
+    @State private var confirmHandoff = false
     @State private var showCodexSetup = false
     @State private var codexEmail = ""
     @State private var codexProfile = NSHomeDirectory() + "/.codex"
     @State private var claudeModels = ""
     @State private var codexModel = ""
-    @State private var codexModels: [CodexModel] = []
+    @State private var codexModels: [CatalogModel] = []
+    @State private var claudeCatalog: [CatalogModel] = []
     @State private var preview: Preview?
     @State private var label = ""
     @State private var storageAcknowledged = false
@@ -813,25 +825,41 @@ private struct AccountSettings: View {
                 if let helperError = recovery?.helper_error {
                     Text(helperError).foregroundStyle(.red)
                 }
-                Toggle("Continue in Codex when Claude hits its limit", isOn: Binding(
-                    get: { codexFallback?.enabled == true },
+                Toggle("Hand off between Claude and Codex when one hits its limit", isOn: Binding(
+                    get: { handoff?.enabled == true },
                     set: { enabled in
                         if enabled {
-                            showCodexSetup = codexFallback?.configured == false
-                            if !showCodexSetup { confirmCodexFallback = true }
+                            showCodexSetup = handoff?.configured == false
+                            if !showCodexSetup { confirmHandoff = true }
                         } else {
                             showCodexSetup = false
-                            Task { await saveCodexFallback(enabled: false) }
+                            Task { await saveHandoff(enabled: false) }
                         }
                     }
                 ))
-                .disabled(codexFallback == nil)
-                if codexFallback?.configured == true && codexFallback?.enabled == true {
+                .disabled(handoff == nil)
+                if handoff?.configured == true && handoff?.enabled == true {
                     codexModelPicker
                         .onChange(of: codexModel) { _, model in
-                            guard !model.isEmpty, model != codexFallback?.model else { return }
+                            guard !model.isEmpty, model != handoff?.model else { return }
                             Task { await saveCodexModel(model) }
                         }
+                    ForEach(handoff?.to_claude ?? []) { route in
+                        Picker(route.source == "*" ? "Other Codex models continue in"
+                                                   : "\(codexName(route.source)) continues in",
+                               selection: Binding(
+                                   get: { route.target },
+                                   set: { target in
+                                       guard target != route.target else { return }
+                                       Task { await saveClaudeRoute(route.source, target) }
+                                   }
+                               )) {
+                            ForEach(claudeCatalog) { model in
+                                Text("\(model.label) · \(model.effort)").tag(model.id)
+                            }
+                        }
+                        .disabled(claudeCatalog.isEmpty)
+                    }
                 }
                 Button("Request Accessibility Access") {
                     Task { await perform {
@@ -902,16 +930,17 @@ private struct AccountSettings: View {
             recovery = try await Task.detached {
                 try Snapshot.requestPayload(.recoveryStatus) as RecoveryStatus
             }.value
-            codexFallback = try await Task.detached {
-                try Snapshot.requestPayload(.codexFallbackGet) as CodexFallback
+            handoff = try await Task.detached {
+                try Snapshot.requestPayload(.handoffGet) as Handoff
             }.value
-            codexModels = codexFallback?.models ?? []
-            codexModel = codexFallback?.model ?? codexFallback?.default_model ?? ""
+            codexModels = handoff?.codex_models ?? []
+            claudeCatalog = handoff?.claude_models ?? []
+            codexModel = handoff?.model ?? handoff?.default_model ?? ""
         } }
         .sheet(isPresented: $showCodexSetup) {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Set Up Codex Fallback").font(.headline)
-                Text(codexTranscriptConsent).fixedSize(horizontal: false, vertical: true)
+                Text("Set Up Claude ↔ Codex Handoff").font(.headline)
+                Text(handoffTranscriptConsent).fixedSize(horizontal: false, vertical: true)
                 TextField("Codex subscription email", text: $codexEmail)
                 TextField("Codex profile folder", text: $codexProfile)
                 TextField("Claude model IDs, separated by commas", text: $claudeModels)
@@ -926,8 +955,8 @@ private struct AccountSettings: View {
                         message = nil
                     }
                     .keyboardShortcut(.cancelAction)
-                    Button("Enable Codex Fallback") {
-                        Task { await saveCodexFallback(enabled: true) }
+                    Button("Enable Handoff") {
+                        Task { await saveHandoff(enabled: true) }
                     }
                     .keyboardShortcut(.defaultAction)
                     .disabled([codexEmail, codexProfile, claudeModels, codexModel].contains {
@@ -940,12 +969,12 @@ private struct AccountSettings: View {
             .disabled(operationRunning)
             .interactiveDismissDisabled(operationRunning)
         }
-        .confirmationDialog("Enable automatic Claude to Codex handoffs?", isPresented: $confirmCodexFallback) {
-            Button("Enable Codex Fallback") {
-                Task { await saveCodexFallback(enabled: true) }
+        .confirmationDialog("Enable automatic handoffs between Claude and Codex?", isPresented: $confirmHandoff) {
+            Button("Enable Handoff") {
+                Task { await saveHandoff(enabled: true) }
             }
         } message: {
-            Text(codexTranscriptConsent)
+            Text(handoffTranscriptConsent)
         }
         .confirmationDialog("Enable automatic Claude account switching?", isPresented: $confirmStandalone) {
             Button("Enable Switching") {
@@ -983,7 +1012,7 @@ private struct AccountSettings: View {
     /// Codex models come from Conductor's own catalog. Effort is the model's
     /// default: the helper verifies it but cannot change it in Conductor.
     private var codexModelPicker: some View {
-        Picker("Codex model", selection: $codexModel) {
+        Picker("Claude chats continue in", selection: $codexModel) {
             ForEach(codexModels) { model in
                 Text("\(model.label) · \(model.effort)").tag(model.id)
             }
@@ -993,17 +1022,38 @@ private struct AccountSettings: View {
 
     private func saveCodexModel(_ model: String) async {
         await perform {
-            codexFallback = try await Task.detached {
+            do {
+                handoff = try await Task.detached {
+                    try Snapshot.requestPayload(
+                        .handoffSet, args: ["enabled": .flag(true), "model": .text(model)]
+                    ) as Handoff
+                }.value
+            } catch {
+                // Never leave the picker on a model that wasn't saved.
+                codexModel = handoff?.model ?? codexModel
+                throw error
+            }
+        }
+    }
+
+    private func codexName(_ id: String) -> String {
+        codexModels.first { $0.id == id }?.label ?? id
+    }
+
+    private func saveClaudeRoute(_ source: String, _ target: String) async {
+        await perform {
+            handoff = try await Task.detached {
                 try Snapshot.requestPayload(
-                    .codexFallbackSet, args: ["enabled": .flag(true), "model": .text(model)]
-                ) as CodexFallback
+                    .handoffSet,
+                    args: ["enabled": .flag(true), "source": .text(source), "target": .text(target)]
+                ) as Handoff
             }.value
         }
     }
 
-    private let codexTranscriptConsent = "When Codex is selected as the fallback, the switcher sends the blocked Claude chat’s transcript to your Codex subscription and continues in a new Conductor chat."
+    private let handoffTranscriptConsent = "When a chat hits its limit, the switcher sends its transcript to your other subscription (Anthropic or OpenAI) and continues in a new Conductor chat."
 
-    private func saveCodexFallback(enabled: Bool) async {
+    private func saveHandoff(enabled: Bool) async {
         let args: [String: Snapshot.Argument]
         if enabled && showCodexSetup {
             args = [
@@ -1016,14 +1066,20 @@ private struct AccountSettings: View {
         }
         await perform {
             do {
-                codexFallback = try await Task.detached {
-                    try Snapshot.requestPayload(.codexFallbackSet, args: args) as CodexFallback
+                handoff = try await Task.detached {
+                    try Snapshot.requestPayload(.handoffSet, args: args) as Handoff
                 }.value
+                codexModel = handoff?.model ?? codexModel
                 showCodexSetup = false
             } catch {
-                codexFallback = (try? await Task.detached {
-                    try Snapshot.requestPayload(.codexFallbackGet) as CodexFallback
-                }.value) ?? codexFallback
+                let reloaded = try? await Task.detached {
+                    try Snapshot.requestPayload(.handoffGet) as Handoff
+                }.value
+                if let reloaded {
+                    handoff = reloaded
+                    if let models = reloaded.codex_models, !models.isEmpty { codexModels = models }
+                    if let models = reloaded.claude_models, !models.isEmpty { claudeCatalog = models }
+                }
                 recovery = (try? await Task.detached {
                     try Snapshot.requestPayload(.recoveryStatus) as RecoveryStatus
                 }.value) ?? recovery

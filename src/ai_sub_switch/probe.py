@@ -9,8 +9,14 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from .adapters.managed import APP, DATA, verify_managed, verify_signature
-from .catalog import CatalogError, load_codex_catalog
+from .adapters.managed import (
+    APP,
+    DATA,
+    managed_version,
+    verify_managed,
+    verify_signature,
+)
+from .catalog import CatalogError, load_catalog
 
 COLUMNS = {
     "sessions": {
@@ -22,17 +28,10 @@ COLUMNS = {
         "closed_at",
         "model",
         "claude_effort_level",
+        "codex_thinking_level",
+        "title",
     },
     "workspaces": {"local_id", "state", "workspace_path", "hosting_server_url"},
-    "session_messages": {
-        "session_id",
-        "turn_id",
-        "role",
-        "cancelled_at",
-        "sent_at",
-        "created_at",
-        "content",
-    },
     "session_events": {
         "session_id",
         "event_id",
@@ -58,6 +57,9 @@ class Probe:
     reason: str = ""
 
 
+HANDOFF_OFF = Probe(False, "Handoff is off")
+
+
 def probe_detect(database: Path) -> Probe:
     if not database.is_file():
         return Probe(False, "Conductor's chat database was not found")
@@ -77,6 +79,10 @@ def probe_detect(database: Path) -> Probe:
                 "SELECT content FROM session_events WHERE event_type='agent' "
                 "AND reverted_at IS NULL ORDER BY rowid DESC LIMIT 50"
             ).fetchall()
+            users = db.execute(
+                "SELECT content FROM session_events WHERE event_type='userMessage' "
+                "AND reverted_at IS NULL ORDER BY rowid DESC LIMIT 50"
+            ).fetchall()
     except sqlite3.Error:
         return Probe(False, "Conductor's chat database could not be read")
     for (content,) in rows:
@@ -90,6 +96,18 @@ def probe_detect(database: Path) -> Probe:
             and isinstance(body.get("rawPayload"), dict)
         ):
             return Probe(False, "Conductor's chat events changed format")
+    for (content,) in users:
+        try:
+            body = json.loads(content)
+        except (TypeError, ValueError):
+            body = None
+        if not (
+            isinstance(body, dict)
+            and isinstance(body.get("turnId"), str)
+            and isinstance(body.get("state"), str)
+            and isinstance(body.get("message"), str)
+        ):
+            return Probe(False, "Conductor's user messages changed format")
     return Probe(True)
 
 
@@ -175,7 +193,7 @@ class ProbeSet:
 DRAFTS = DATA / "local-storage.subsystem.composer-drafts.json"
 
 
-def probe_codex(
+def probe_handoff_codex(
     retry: Probe,
     target_model: str | None,
     *,
@@ -184,9 +202,9 @@ def probe_codex(
     catalog: Path | None = None,
 ) -> Probe:
     if not retry.ok:
-        return Probe(False, "Codex handoff needs Retry in Conductor")
+        return Probe(False, "Handoff to Codex needs Retry in Conductor")
     if target_model is None:
-        return Probe(False, "Codex handoff is not set up")
+        return Probe(False, "Handoff to Codex is not set up")
     try:
         verify()
     except FAILURES:
@@ -196,7 +214,33 @@ def probe_codex(
     except (OSError, ValueError):
         return Probe(False, "Conductor's composer drafts could not be read")
     try:
-        load_codex_catalog(catalog).model(target_model)
+        load_catalog("codex", catalog=catalog).model(target_model)
     except CatalogError as exc:
+        return Probe(False, str(exc))
+    return Probe(True)
+
+
+def probe_handoff_claude(
+    retry: Probe,
+    targets: set[str],
+    *,
+    codex_ready: bool,
+    claude_ready: bool,
+    version: Callable[[], str] = lambda: managed_version("claude"),
+    catalog: Path | None = None,
+) -> Probe:
+    if not retry.ok:
+        return Probe(False, "Handoff to Claude needs Retry in Conductor")
+    if not targets:
+        return Probe(False, "Handoff to Claude is not set up")
+    if not codex_ready:
+        return Probe(False, "Handoff to Claude needs a Codex account")
+    if not claude_ready:
+        return Probe(False, "Handoff to Claude needs a Claude account")
+    try:
+        models = load_catalog("claude", version(), catalog=catalog)
+        for target in sorted(targets):
+            models.model(target)
+    except (CatalogError, OSError, ValueError, RuntimeError) as exc:
         return Probe(False, str(exc))
     return Probe(True)

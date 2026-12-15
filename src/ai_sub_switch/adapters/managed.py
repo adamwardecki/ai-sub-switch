@@ -37,6 +37,11 @@ def managed_binary(name: str, *, data: Path = DATA) -> Path:
     return executable
 
 
+def managed_version(name: str, *, data: Path = DATA) -> str:
+    """Version folder of the managed binary, e.g. agent-binaries/claude/2.1.332/claude."""
+    return managed_binary(name, data=data).parent.name
+
+
 def verify_managed(name: str, *, data: Path = DATA) -> Path:
     executable = managed_binary(name, data=data)
     verify_signature(executable, *SIGNERS[name])

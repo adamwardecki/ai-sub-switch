@@ -149,18 +149,26 @@ backend_ref = "private@example.test"
     ]
 
 
-def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path, monkeypatch):
-    from ai_sub_switch import app_api, setup
+def _handoff_request(config, state, command, **args):
     from ai_sub_switch.app_api import serve
-    from ai_sub_switch.catalog import load_codex_catalog
+
+    frame = {"id": "handoff", "version": 1, "command": command, "args": args}
+    output = BytesIO()
+    serve(BytesIO((json.dumps(frame) + "\n").encode()), output, config, state)
+    return json.loads(output.getvalue())
+
+
+def _installed_claude(monkeypatch):
+    from ai_sub_switch import app_api, setup
+
+    for module in (app_api, setup):
+        monkeypatch.setattr(module, "managed_version", lambda name: "2.1.332")
+
+
+def test_handoff_settings_save_consent_and_preserve_order(tmp_path, monkeypatch):
     from ai_sub_switch.config import load_config
 
-    fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
-    for module in (app_api, setup):
-        monkeypatch.setattr(
-            module, "load_codex_catalog", lambda: load_codex_catalog(fixture)
-        )
-
+    _installed_claude(monkeypatch)
     config = tmp_path / "config.toml"
     config.write_text(
         'schema_version = 1\norder = ["claude-a", "claude-b"]\n'
@@ -174,52 +182,112 @@ def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path, monke
     profile.mkdir()
 
     def request(command, **args):
-        frame = {"id": "fallback", "version": 1, "command": command, "args": args}
-        output = BytesIO()
-        serve(
-            BytesIO((json.dumps(frame) + "\n").encode()),
-            output,
-            config,
-            tmp_path / "state",
-        )
-        return json.loads(output.getvalue())
+        return _handoff_request(config, tmp_path / "state", command, **args)
 
-    initial = request("codex-fallback.get")["data"]
+    initial = request("handoff.get")["data"]
     assert (initial["enabled"], initial["configured"], initial["model"]) == (
         False,
         False,
         None,
     )
+    assert initial["to_claude"] == []
     assert initial["default_model"] == "gpt-6.2-sol"
-    assert initial["models"] == [
+    assert initial["default_claude_model"] == "opus-5-5-1m"
+    assert initial["codex_models"] == [
         {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "effort": "High"},
         {"id": "gpt-5.5", "label": "GPT-5.5", "effort": "Medium"},
     ]
-    assert request("codex-fallback.set", enabled=True)["ok"] is False
-    assert request(
-        "codex-fallback.set",
+    assert request("handoff.set", enabled=True)["error"]["code"] == (
+        "handoff_setup_invalid"
+    )
+    enabled = request(
+        "handoff.set",
         enabled=True,
         email="user@example.com",
         profile=str(profile),
         models="opus-5-1m, sonnet-5-1m",
         model="gpt-5.5",
-    )["data"] == {"enabled": True, "configured": True, "model": "gpt-5.5"}
+    )["data"]
+    assert (enabled["enabled"], enabled["configured"], enabled["model"]) == (
+        True,
+        True,
+        "gpt-5.5",
+    )
+    assert {row["source"] for row in enabled["to_claude"]} == {
+        "gpt-6.2-sol",
+        "gpt-5.5",
+        "*",
+    }
     saved = load_config(config)
     assert saved.order == ("claude-a", "claude-b", "codex")
     assert saved.accounts[-1].backend_ref == "user@example.com"
     assert saved.adapters[0].codex_profile == profile
-    assert {rule.source_model for rule in saved.mappings} == {
-        "opus-5-1m",
-        "sonnet-5-1m",
-    }
-    assert request("codex-fallback.set", enabled=False)["data"] == {
-        "enabled": False,
-        "configured": True,
-        "model": "gpt-5.5",
-    }
-    disabled = load_config(config)
-    assert disabled.order == saved.order and disabled.mappings == saved.mappings
-    assert request("codex-fallback.set", enabled=True)["data"]["enabled"] is True
-    changed = request("codex-fallback.set", enabled=True, model="gpt-6.2-sol")
+    assert {
+        rule.source_model for rule in saved.mappings if rule.source_provider == "claude"
+    } == {"opus-5-1m", "sonnet-5-1m"}
+    disabled = request("handoff.set", enabled=False)["data"]
+    assert (disabled["enabled"], disabled["configured"], disabled["model"]) == (
+        False,
+        True,
+        "gpt-5.5",
+    )
+    assert disabled["to_claude"] == enabled["to_claude"]
+    after = load_config(config)
+    assert after.order == saved.order and after.mappings == saved.mappings
+    assert request("handoff.set", enabled=True)["data"]["enabled"] is True
+    changed = request("handoff.set", enabled=True, model="gpt-6.2-sol")
     assert changed["data"]["model"] == "gpt-6.2-sol"
-    assert request("codex-fallback.set", enabled=False, model="gpt-5.5")["ok"] is False
+    assert request("handoff.set", enabled=False, model="gpt-5.5")["ok"] is False
+    routed = request(
+        "handoff.set", enabled=True, source="gpt-5.5", target="sonnet-5-5-1m"
+    )
+    assert {"source": "gpt-5.5", "target": "sonnet-5-5-1m"} in routed["data"][
+        "to_claude"
+    ]
+    assert (
+        request("handoff.set", enabled=False, source="gpt-5.5", target="opus-5-5-1m")[
+            "ok"
+        ]
+        is False
+    )
+    assert request("handoff.set", enabled=True, source="gpt-5.5")["ok"] is False
+    assert (
+        request("handoff.set", enabled=True, source="gpt-5.5", target=1)["ok"] is False
+    )
+
+
+def test_handoff_get_lists_both_catalogs(tmp_path, monkeypatch):
+    _installed_claude(monkeypatch)
+    payload = _handoff_request(
+        tmp_path / "config.toml", tmp_path / "state", "handoff.get"
+    )["data"]
+    assert payload["codex_models"] and payload["claude_models"]
+    assert {"id", "label", "effort"} <= set(payload["claude_models"][0])
+    assert payload["claude_models"][0] == {
+        "id": "opus-5-5-1m",
+        "label": "Opus 5.5",
+        "effort": "High",
+    }
+
+
+def test_handoff_get_keeps_codex_models_without_a_claude_version(tmp_path, monkeypatch):
+    from ai_sub_switch import app_api
+
+    def missing(name):
+        raise OSError("no managed claude")
+
+    monkeypatch.setattr(app_api, "managed_version", missing)
+    payload = _handoff_request(
+        tmp_path / "config.toml", tmp_path / "state", "handoff.get"
+    )["data"]
+    assert payload["claude_models"] == [] and payload["default_claude_model"] is None
+    assert len(payload["codex_models"]) == 2
+
+
+def test_handoff_route_needs_a_source_and_a_target(tmp_path):
+    config, state = tmp_path / "config.toml", tmp_path / "state"
+    for source, target in (("", "sonnet-5-5-1m"), ("gpt-5.5", "  ")):
+        reply = _handoff_request(
+            config, state, "handoff.set", enabled=True, source=source, target=target
+        )
+        assert reply["error"]["code"] == "invalid_request"

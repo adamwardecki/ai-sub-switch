@@ -22,7 +22,7 @@ def destination(tmp_path):
         db.executescript("""
             CREATE TABLE workspaces(local_id TEXT,state TEXT,hosting_server_url TEXT,workspace_path TEXT);
             CREATE TABLE sessions(id TEXT,workspace_id TEXT,agent_type TEXT,status TEXT,is_hidden INTEGER,closed_at TEXT);
-            CREATE TABLE session_messages(session_id TEXT);
+            CREATE TABLE session_events(session_id TEXT, event_type TEXT);
             INSERT INTO sessions VALUES('destination','workspace','codex','idle',0,NULL);
         """)
         db.execute(
@@ -106,7 +106,9 @@ def test_refuses_unverified_destination_binding(destination, monkeypatch, change
     else:
         with sqlite3.connect(path) as db:
             if change == "different-draft":
-                db.execute("INSERT INTO session_messages VALUES('destination')")
+                db.execute(
+                    "INSERT INTO session_events VALUES('destination','userMessage')"
+                )
             else:
                 db.execute(
                     "UPDATE workspaces SET hosting_server_url='https://example.invalid'"

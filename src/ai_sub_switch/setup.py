@@ -6,13 +6,19 @@ from pathlib import Path
 
 import tomlkit
 
-from .catalog import CatalogError, load_codex_catalog
+from .adapters.managed import managed_version
+from .catalog import CatalogError, load_catalog
 from .config import ConfigError, load_config
 from .domain import Config
 
 
 def codex_target(config: Config) -> str | None:
-    """The one Codex model that Claude chats continue in, if configured."""
+    """The Codex model Claude chats continue in; None while handoff is off."""
+    return _mapped_codex_target(config) if config.handoff else None
+
+
+def _mapped_codex_target(config: Config) -> str | None:
+    """The one mapped Codex model, whether or not handoff is on."""
     targets = {
         rule.target.model
         for rule in config.mappings
@@ -21,22 +27,35 @@ def codex_target(config: Config) -> str | None:
     return targets.pop() if len(targets) == 1 else None
 
 
-def codex_fallback_status(config: Config) -> dict:
+def claude_targets(config: Config) -> set[str]:
+    """Claude models that Codex chats continue in."""
+    if not config.handoff:
+        return set()
+    return {
+        rule.target.model
+        for rule in config.mappings
+        if rule.source_provider == "codex" and rule.destination_provider == "claude"
+    }
+
+
+def codex_account_ready(config: Config) -> bool:
+    """Exactly one personal enabled Codex account and one Codex profile."""
+    accounts = [a for a in config.accounts if a.provider == "codex" and a.enabled]
+    profiles = {
+        a.codex_profile for a in config.adapters if a.enabled and a.codex_profile
+    }
+    return len(accounts) == 1 and not accounts[0].organization_id and len(profiles) == 1
+
+
+def handoff_status(config: Config) -> dict:
     accounts = [
         account
         for account in config.accounts
         if account.provider == "codex" and account.enabled
     ]
-    profiles = {
-        adapter.codex_profile
-        for adapter in config.adapters
-        if adapter.enabled and adapter.codex_profile
-    }
     configured = (
-        len(accounts) == 1
+        codex_account_ready(config)
         and "@" in accounts[0].backend_ref
-        and not accounts[0].organization_id
-        and len(profiles) == 1
         and any(
             rule.source_provider == "claude"
             and rule.destination_provider == "codex"
@@ -44,16 +63,23 @@ def codex_fallback_status(config: Config) -> dict:
             and rule.target.effort is not None
             for rule in config.mappings
         )
-        and codex_target(config) is not None
+        and _mapped_codex_target(config) is not None
     )
     return {
-        "enabled": "codex" in config.handoff_consent,
+        "enabled": config.handoff,
         "configured": configured,
-        "model": codex_target(config),
+        # The mapped Codex model even while handoff is off, so the setting
+        # shows the user's choice when they turn handoff back on.
+        "model": _mapped_codex_target(config),
+        "to_claude": [
+            {"source": rule.source_model, "target": rule.target.model}
+            for rule in config.mappings
+            if rule.source_provider == "codex" and rule.destination_provider == "claude"
+        ],
     }
 
 
-def set_codex_fallback(
+def set_handoff(
     path: Path,
     enabled: bool,
     *,
@@ -61,18 +87,20 @@ def set_codex_fallback(
     profile: str = "",
     models: str = "",
     model: str = "",
+    source: str = "",
+    target: str = "",
 ) -> dict:
     original = path.read_bytes()
     document = tomlkit.parse(original.decode())
     config = load_config(path)
-    target = None
-    if enabled and (model or not codex_fallback_status(config)["configured"]):
+    codex_model = None
+    if enabled and (model or not handoff_status(config)["configured"]):
         try:
-            catalog = load_codex_catalog()
-            target = catalog.model(model.strip() or catalog.default_model)
+            catalog = load_catalog("codex")
+            codex_model = catalog.model(model.strip() or catalog.default_model)
         except CatalogError as exc:
             raise ConfigError("Choose a Codex model from Conductor") from exc
-    if enabled and not codex_fallback_status(config)["configured"]:
+    if enabled and not handoff_status(config)["configured"]:
         email = email.strip()
         profile_path = Path(profile.strip()).expanduser()
         model_ids = tuple(dict.fromkeys(model.strip() for model in models.split(",")))
@@ -146,23 +174,105 @@ def set_codex_fallback(
                     destination_account=account_id,
                 )
                 mappings.append(match)
-            match.update(target_model=target.id, effort=target.default_effort)
-    if target is not None:
+            match.update(target_model=codex_model.id, effort=codex_model.default_effort)
+    if codex_model is not None:
         for rule in document.get("mappings", []):
             if (
                 rule["source_provider"] == "claude"
                 and rule["destination_provider"] == "codex"
             ):
-                rule.update(target_model=target.id, effort=target.default_effort)
-    consent = [
-        provider
-        for provider in document.get("handoff_consent", [])
-        if provider != "codex"
-    ]
+                rule.update(
+                    target_model=codex_model.id, effort=codex_model.default_effort
+                )
     if enabled:
-        consent.append("codex")
-    document["handoff_consent"] = consent
-    return codex_fallback_status(_save_config(path, document, original))
+        _route_codex_to_claude(document, source.strip(), target.strip())
+    document["handoff"] = enabled
+    return handoff_status(_save_config(path, document, original))
+
+
+def _route_codex_to_claude(document, source: str, target: str) -> None:
+    """Add Codex to Claude rules, or point one Codex model at another Claude model.
+
+    Without a source, every Codex picker model plus "*" (models Conductor adds
+    later) gets a rule; existing rules keep their target. New rules follow the
+    "*" rule when there is one, otherwise the default Claude model, so the
+    Claude catalog is read only when a rule must be created. With a source,
+    that one rule is created or retargeted.
+    """
+    try:
+        codex = load_catalog("codex")
+    except CatalogError as exc:
+        raise ConfigError("Choose a Codex model from Conductor") from exc
+
+    def find(source_model):
+        return next(
+            (
+                rule
+                for rule in document.get("mappings", [])
+                if (
+                    rule["source_provider"],
+                    rule["source_model"],
+                    rule["destination_provider"],
+                )
+                == ("codex", source_model, "claude")
+            ),
+            None,
+        )
+
+    def add(source_model, target_model, effort):
+        if "mappings" not in document:
+            document["mappings"] = tomlkit.aot()
+        rule = tomlkit.table()
+        rule.update(
+            source_provider="codex",
+            source_model=source_model,
+            destination_provider="claude",
+            target_model=target_model,
+        )
+        if effort is not None:
+            rule["effort"] = effort
+        document["mappings"].append(rule)
+
+    if source:
+        if source != "*":
+            try:
+                codex.model(source)  # Refuse models Conductor's picker lacks.
+            except CatalogError as exc:
+                raise ConfigError("Choose a Codex model from Conductor") from exc
+        chosen = _claude_model(target)
+        rule = find(source)
+        if rule is None:
+            add(source, chosen.id, chosen.default_effort)
+        else:
+            rule.update(target_model=chosen.id, effort=chosen.default_effort)
+        return
+    missing = [
+        source_model
+        for source_model in [m.id for m in codex.selectable()] + ["*"]
+        if find(source_model) is None
+    ]
+    if not missing:
+        return
+    other = find("*")
+    if other is not None:
+        target_model = str(other["target_model"])
+        effort = str(other["effort"]) if "effort" in other else None
+    else:
+        chosen = _claude_model("")
+        target_model, effort = chosen.id, chosen.default_effort
+    for source_model in missing:
+        add(source_model, target_model, effort)
+
+
+def _claude_model(target: str):
+    """A Claude picker model for the installed Claude Code; the default if blank."""
+    try:
+        claude = load_catalog("claude", managed_version("claude"))
+        return claude.model(target or claude.default_model)
+    except (OSError, ValueError, RuntimeError) as exc:
+        # CatalogError is a ValueError. managed_version raises OSError or
+        # ValueError, and RuntimeError for a symlink loop on Python 3.12.
+        raise ConfigError("Choose a Claude model from Conductor") from exc
 
 
 def import_accounts(path, accounts):
