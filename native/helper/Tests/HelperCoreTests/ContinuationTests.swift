@@ -131,6 +131,18 @@ final class ContinuationTests: XCTestCase {
         XCTAssertFalse(target.matchesPickerOption(role: "AXMenuItem", title: "GPT-6.2 Sol Mini Codex"))
     }
 
+    func testCapturedClaudeMenuItemSelectsTheClaudeDestination() throws {
+        let item = try XCTUnwrap(try String(contentsOf: fixtureURL("ax/codex-limit-view.txt"), encoding: .utf8)
+            .split(separator: "\n").first { $0.hasPrefix("AXMenuItem|") })
+        let parts = item.split(separator: "|", maxSplits: 1).map(String.init)
+        XCTAssertEqual(parts, ["AXMenuItem", "Opus 5.5 Claude Code"])
+        let target = try HarnessCatalog(data: Data(contentsOf: fixture), harness: "claude", version: "2.1.332")
+            .target(model: "opus-5-5-1m", effort: "high")
+        XCTAssertTrue(target.matchesPickerOption(role: parts[0], title: parts[1]))
+        XCTAssertFalse(try HarnessCatalog(data: Data(contentsOf: fixture), harness: "claude", version: "2.1.332")
+            .target(model: "sonnet-5-5-1m", effort: "high").matchesPickerOption(role: parts[0], title: parts[1]))
+    }
+
     func testSendWitnessHasAShortDeadline() throws {
         let send = try request(["phase": "send", "destination": destination])
         let witness = try XCTUnwrap(send.witness)

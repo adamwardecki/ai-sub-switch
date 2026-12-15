@@ -13,14 +13,10 @@ private let catalogURL = URL(fileURLWithPath: conductorDatabase)
 /// Anything else is refused rather than guessed.
 private func managedClaudeVersion() throws -> String {
     let data = URL(fileURLWithPath: conductorDatabase).deletingLastPathComponent()
-    let binary = data.appendingPathComponent("bin/claude").resolvingSymlinksInPath()
-    let parts = Array(binary.pathComponents.suffix(4))
-    guard parts.count == 4, parts[0] == "agent-binaries", parts[1] == "claude", parts[3] == "claude",
-          parts[2].range(of: #"\A[0-9]+(\.[0-9]+)*\z"#, options: .regularExpression) != nil,
-          binary.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().path == data.resolvingSymlinksInPath().path
+    guard let version = managedVersion(resolved: data.appendingPathComponent("bin/claude").resolvingSymlinksInPath(),
+                                       data: data.resolvingSymlinksInPath(), name: "claude")
     else { throw HelperError.refused("The installed Claude Code version is unknown") }
-    return parts[2]
+    return version
 }
 
 /// Resolve the requested model in Conductor's own catalog; unknown ids are refused.

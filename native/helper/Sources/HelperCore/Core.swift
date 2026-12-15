@@ -162,8 +162,10 @@ public func quotaRetryIndex(_ nodes: [(String, String)]) -> Int? {
 
 /// The Codex limit view, as captured from Conductor 0.103.0
 /// (tests/fixtures/ax/codex-limit-view.txt): the text "Usage limit reached"
-/// directly followed by the button "see error". The capture lists only these
-/// roles, so containers and other roles between the two do not break the pair.
+/// directly followed by the button "see error". "Directly" is counted among the
+/// six roles scripts/ax-dump.swift prints (the set below), as in the capture:
+/// every other role between the two (groups, links, headings, images…) is
+/// skipped, while any of the six in between breaks the pair.
 public func codexLimitIndex(_ nodes: [(String, String)]) -> Int? {
     let captured: Set<String> = ["AXStaticText", "AXButton", "AXPopUpButton", "AXMenuItem", "AXTextField", "AXTextArea"]
     let shown = nodes.indices.filter { captured.contains(nodes[$0].0) }

@@ -14,6 +14,20 @@ public struct HarnessTarget: Equatable {
     }
 }
 
+/// The version of a Conductor-managed agent binary, read from its resolved
+/// path: it must be exactly `<data>/agent-binaries/<name>/<version>/<name>`
+/// with a plain numeric version. The caller resolves symlinks; nil means refuse.
+public func managedVersion(resolved: URL, data: URL, name: String) -> String? {
+    let binary = resolved.standardizedFileURL.pathComponents
+    let root = data.standardizedFileURL.pathComponents
+    guard binary.count == root.count + 4, Array(binary.prefix(root.count)) == root else { return nil }
+    let tail = Array(binary.suffix(4))
+    guard tail[0] == "agent-binaries", tail[1] == name, tail[3] == name,
+          HarnessCatalog.version(tail[2]) != nil
+    else { return nil }
+    return tail[2]
+}
+
 /// Conductor's cached model catalog for one harness, with the same rules as
 /// the engine's `catalog.py`: only picker rows, a picker row with no effort
 /// levels and no default is skipped, and with several configs the newest one

@@ -162,4 +162,36 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(codexLimitIndex([pair[0], ("AXStaticText", "see error")]))
         XCTAssertNil(codexLimitIndex([pair[1], pair[0]]))
     }
+    func testCodexLimitPairSkipsOnlyRolesTheCaptureLeftOut() {
+        let text = ("AXStaticText", "Usage limit reached")
+        let button = ("AXButton", "see error")
+        // Roles scripts/ax-dump.swift prints break the pair…
+        XCTAssertNil(codexLimitIndex([text, ("AXPopUpButton", "More"), button]))
+        XCTAssertNil(codexLimitIndex([text, ("AXTextField", ""), button]))
+        // …roles it does not print are skipped.
+        XCTAssertEqual(codexLimitIndex([text, ("AXLink", "Details"), button]), 0)
+        XCTAssertEqual(codexLimitIndex([text, ("AXHeading", "Codex"), ("AXLink", ""), button]), 0)
+    }
+    func testManagedVersionComesOnlyFromTheDataFolder() {
+        let data = URL(fileURLWithPath: "/Users/me/Library/Application Support/com.conductor.app")
+        func version(_ path: String, name: String = "claude") -> String? {
+            managedVersion(resolved: URL(fileURLWithPath: path), data: data, name: name)
+        }
+        let root = data.path
+        XCTAssertEqual(version("\(root)/agent-binaries/claude/2.1.332/claude"), "2.1.332")
+        XCTAssertEqual(version("\(root)/./agent-binaries/claude/2.1.332/claude"), "2.1.332")
+        XCTAssertEqual(version("\(root)/agent-binaries/codex/0.172.0/codex", name: "codex"), "0.172.0")
+        // A link outside the data folder, or a resolution that failed (still bin/claude).
+        XCTAssertNil(version("/opt/agent-binaries/claude/2.1.332/claude"))
+        XCTAssertNil(version("\(root)/other/agent-binaries/claude/2.1.332/claude"))
+        XCTAssertNil(version("\(root)/bin/claude"))
+        // A non-numeric version folder.
+        XCTAssertNil(version("\(root)/agent-binaries/claude/latest/claude"))
+        XCTAssertNil(version("\(root)/agent-binaries/claude/2.1.x/claude"))
+        XCTAssertNil(version("\(root)/agent-binaries/claude/2..1/claude"))
+        // The wrong leaf name or harness folder.
+        XCTAssertNil(version("\(root)/agent-binaries/claude/2.1.332/claude-helper"))
+        XCTAssertNil(version("\(root)/agent-binaries/codex/2.1.332/claude"))
+        XCTAssertNil(version("\(root)/agent-binaries/claude/2.1.332/claude", name: "codex"))
+    }
 }
