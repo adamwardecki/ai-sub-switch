@@ -10,16 +10,18 @@ from typing import BinaryIO
 from .adapters.managed import managed_version
 from .app_monitor import codex_backend
 from .app_supervisor import RuntimeSupervisor, has_uncertain
-from .backends.claude import Cswap, DefaultClaudeBackend
+from .backends.claude import SAVED_LOGIN_STALE, Cswap, DefaultClaudeBackend
 from .catalog import load_catalog
 from .config import ConfigError, load_config
 from .coordinator import switch_account
 from .enrollment import (
     EnrollmentUncertain,
     IdentityChanged,
+    LoginMismatch,
     LoginRequired,
     confirm_enrollment,
     read_default_identity,
+    repair_enrollment,
 )
 from .menu_status import menu_status, set_menu_pause
 from .operations import BusyError, OperationGate
@@ -35,6 +37,7 @@ COMMANDS = frozenset(
         "accounts.list",
         "accounts.activate",
         "accounts.rename",
+        "accounts.repair",
         "enrollment.preview",
         "enrollment.confirm",
         "quota.read",
@@ -96,9 +99,26 @@ def _dispatch(
             "organization": identity.organization,
             "fingerprint": identity.fingerprint,
         }
-    if command in {"accounts.activate", "enrollment.confirm"}:
+    if command in {"accounts.activate", "accounts.repair", "enrollment.confirm"}:
         gate = OperationGate(state.parent / "live.lock", lambda: has_uncertain(state))
-        if command == "accounts.activate":
+        if command == "accounts.repair":
+            account = next(
+                (
+                    item
+                    for item in load_config(config).accounts
+                    if item.id == args["account_id"] and item.provider == "claude"
+                ),
+                None,
+            )
+            if account is None:
+                raise ValueError("Unknown account")
+            repair_enrollment(
+                gate,
+                account,
+                args["fingerprint"],
+                enrolled=lambda: _claude_backend().enrolled(),
+            )
+        elif command == "accounts.activate":
             account = next(
                 (
                     item
@@ -164,6 +184,14 @@ def _dispatch(
                     "id": account.id,
                     "label": account.label[:100],
                     "state": snapshot.state if snapshot else "unknown",
+                    # Sign-in health apart from capacity: "required" needs a
+                    # Claude Code /login; "stale" means Claude Code is signed
+                    # in and only the saved copy needs accounts.repair.
+                    "login": "required"
+                    if snapshot and snapshot.state == "reauth"
+                    else "stale"
+                    if snapshot and snapshot.reason == SAVED_LOGIN_STALE
+                    else "ok",
                     "five_hour_pct": snapshot.five_hour_pct if snapshot else None,
                     "seven_day_pct": snapshot.seven_day_pct if snapshot else None,
                     "resets_at": snapshot.resets_at.isoformat()
@@ -271,6 +299,12 @@ def _valid_args(command: str, args: object) -> bool:
             and isinstance(args["account_id"], str)
             and args["acknowledged"] is True
         )
+    if command == "accounts.repair":
+        return (
+            args.keys() == {"account_id", "fingerprint"}
+            and isinstance(args["account_id"], str)
+            and isinstance(args["fingerprint"], str)
+        )
     if command == "accounts.rename":
         return (
             args.keys() == {"account_id", "label"}
@@ -312,6 +346,8 @@ def _handle(
         return _response(id_, code="busy")
     except LoginRequired:
         return _response(id_, code="login_required")
+    except LoginMismatch:
+        return _response(id_, code="login_mismatch")
     except IdentityChanged:
         return _response(id_, code="identity_changed")
     except EnrollmentUncertain:

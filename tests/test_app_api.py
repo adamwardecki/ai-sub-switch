@@ -142,6 +142,7 @@ backend_ref = "private@example.test"
             "id": "work",
             "label": "Work alias",
             "state": "exhausted",
+            "login": "ok",
             "five_hour_pct": 100,
             "seven_day_pct": 76,
             "resets_at": None,

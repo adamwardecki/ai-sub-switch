@@ -162,6 +162,7 @@ private struct Snapshot: Decodable, Sendable {
         case quota = "quota.read"
         case activate = "accounts.activate"
         case renameAccount = "accounts.rename"
+        case repairAccount = "accounts.repair"
         case enrollmentPreview = "enrollment.preview"
         case enrollmentConfirm = "enrollment.confirm"
         case recoveryStatus = "recovery.status"
@@ -196,6 +197,7 @@ private struct Snapshot: Decodable, Sendable {
             case "busy": "Stop the existing recovery monitor before changing accounts."
             case "login_required": "Sign in to Claude Code, then try again."
             case "identity_changed": "The active Claude login changed. Review it again."
+            case "login_mismatch": "Claude Code is signed in as a different account."
             case "uncertain": "Check the previous recovery or enrollment before trying again."
             case "handoff_setup_invalid": "Check the Codex subscription email, profile folder, Claude model IDs, and the models chats continue in."
             default: "Couldn’t complete the request. Check the local configuration."
@@ -276,10 +278,19 @@ private struct Snapshot: Decodable, Sendable {
     }
 }
 
+private struct LoginPreview: Decodable, Sendable {
+    let email: String
+    let organization: String
+    let fingerprint: String
+}
+
 private struct QuotaSnapshot: Decodable, Sendable {
     struct Entry: Decodable, Sendable {
         let id: String
         let state: String
+        /// "ok", "required" (Claude Code needs /login) or "stale" (Claude Code
+        /// is signed in; only the switcher's saved copy needs repair).
+        let login: String
         let fiveHour: Double?
         let sevenDay: Double?
         let resetsAt: Date?
@@ -289,12 +300,12 @@ private struct QuotaSnapshot: Decodable, Sendable {
             case "ready": "Available"
             case "exhausted": resetsAt.map { "Resets \($0.formatted(date: .omitted, time: .shortened))" } ?? "At the limit"
             case "reauth": "Sign-in required"
-            default: "No fresh reading"
+            default: login == "stale" ? "Saved login out of date" : "No fresh reading"
             }
         }
 
         private enum CodingKeys: String, CodingKey {
-            case id, state
+            case id, state, login
             case fiveHour = "five_hour_pct"
             case sevenDay = "seven_day_pct"
             case resetsAt = "resets_at"
@@ -306,6 +317,7 @@ private struct QuotaSnapshot: Decodable, Sendable {
             fiveHour = try values.decodeIfPresent(Double.self, forKey: .fiveHour)
             sevenDay = try values.decodeIfPresent(Double.self, forKey: .sevenDay)
             state = try values.decode(String.self, forKey: .state)
+            login = try values.decode(String.self, forKey: .login)
             if let raw = try values.decodeIfPresent(String.self, forKey: .resetsAt) {
                 let precise = ISO8601DateFormatter()
                 precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -361,6 +373,12 @@ private struct SwitcherMenu: View {
     @State private var quotaFailed = false
     @State private var renaming: Snapshot.Account?
     @State private var newAlias = ""
+    @State private var repairing: RepairPrompt?
+
+    private struct RepairPrompt {
+        let account: Snapshot.Account
+        let login: LoginPreview
+    }
     private let subscriptionRowHeight: CGFloat = 36
     private let statusColumnWidth: CGFloat = 34
     private let aliasColumnWidth: CGFloat = 98
@@ -431,6 +449,7 @@ private struct SwitcherMenu: View {
                 if !snapshot.accounts.isEmpty {
                     subscriptionTable(snapshot.accounts)
                     if let renaming { aliasEditor(renaming) }
+                    if let repairing { repairEditor(repairing) }
                 }
                 if quotaFailed {
                     Text("Couldn’t read subscription limits. Refresh to try again.")
@@ -558,13 +577,8 @@ private struct SwitcherMenu: View {
                     .padding(.leading, 9)
                     .frame(width: limitsColumnWidth - 1, alignment: .leading)
                     subscriptionDivider(height: 24)
-                    Label {
-                        Text(authLabel(account, reading: reading)).lineLimit(1)
-                    } icon: {
-                        ProviderLogo(provider: account.provider)
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 9)
+                    authCell(account, reading: reading)
+                        .padding(.leading, 9)
                     Spacer(minLength: 0)
                 }
                 .font(.callout)
@@ -579,8 +593,107 @@ private struct SwitcherMenu: View {
 
     private func authLabel(_ account: Snapshot.Account, reading: QuotaSnapshot.Entry?) -> String {
         if !account.enabled { return "Disabled" }
-        if reading?.state == "reauth" { return "Sign-in required" }
-        return account.provider == "claude" ? "Claude subscription" : "ChatGPT subscription"
+        switch reading?.login {
+        case "required": return "Sign-in required"
+        case "stale": return "Signed in · Repair"
+        default: return account.provider == "claude" ? "Claude subscription" : "ChatGPT subscription"
+        }
+    }
+
+    @ViewBuilder
+    private func authCell(_ account: Snapshot.Account, reading: QuotaSnapshot.Entry?) -> some View {
+        let label = Label {
+            Text(authLabel(account, reading: reading)).lineLimit(1)
+        } icon: {
+            ProviderLogo(provider: account.provider)
+        }
+        let login = reading?.login ?? "ok"
+        if account.enabled && account.provider == "claude" && login != "ok" {
+            Button {
+                Task { await reviewRepair(account) }
+            } label: {
+                label.foregroundStyle(login == "required" ? Color.orange : Color.secondary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(loading)
+            .help(login == "required"
+                ? "Run /login in Claude Code as this account, then click to save it again"
+                : "Claude Code is signed in, but the switcher’s saved copy is out of date. Click to save it again")
+            .accessibilityLabel("Repair sign-in for \(account.label)")
+        } else {
+            label.foregroundStyle(.secondary)
+        }
+    }
+
+    private func repairEditor(_ prompt: RepairPrompt) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Save Claude Code’s current login (\(prompt.login.email)) for “\(prompt.account.label)”?")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("If that’s not this account, run /login in Claude Code as it first.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { repairing = nil }
+                Button("Save Login") { Task { await repair(prompt) } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(loading)
+            }
+        }
+    }
+
+    @MainActor
+    private func reviewRepair(_ account: Snapshot.Account) async {
+        renaming = nil
+        do {
+            let login = try await Task.detached {
+                try Snapshot.requestPayload(.enrollmentPreview) as LoginPreview
+            }.value
+            repairing = RepairPrompt(account: account, login: login)
+            errorMessage = nil
+        } catch let error as Snapshot.EngineError where error.code == "login_required" {
+            repairing = nil
+            errorMessage = "Claude Code isn’t signed in. Run /login in Claude Code as “\(account.label)”, then click again."
+        } catch {
+            repairing = nil
+            errorMessage = "Couldn’t read the current Claude Code login. Try again."
+        }
+    }
+
+    @MainActor
+    private func repair(_ prompt: RepairPrompt) async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        let args: [String: Snapshot.Argument] = [
+            "account_id": .text(prompt.account.id),
+            "fingerprint": .text(prompt.login.fingerprint),
+        ]
+        do {
+            snapshot = try await Task.detached {
+                try Snapshot.requestPayload(.repairAccount, args: args) as Snapshot
+            }.value
+            repairing = nil
+            errorMessage = nil
+        } catch let error as Snapshot.EngineError {
+            repairing = nil
+            errorMessage = switch error.code {
+            case "login_mismatch":
+                "Claude Code is signed in as \(prompt.login.email), not “\(prompt.account.label)”. Run /login in Claude Code as that account, then click again."
+            case "login_required":
+                "Claude Code’s login for “\(prompt.account.label)” no longer works. Run /login in Claude Code as that account, then click again."
+            case "identity_changed":
+                "The Claude Code login changed. Click the account’s sign-in status again."
+            default: error.detail
+            }
+            return
+        } catch {
+            repairing = nil
+            errorMessage = "Couldn’t save the login. Refresh to check."
+            return
+        }
+        await checkQuota()
     }
 
     private func limit(_ window: String, _ percent: Double?) -> some View {
@@ -685,12 +798,6 @@ private struct ProviderLogo: View {
 }
 
 private struct AccountSettings: View {
-    private struct Preview: Decodable, Sendable {
-        let email: String
-        let organization: String
-        let fingerprint: String
-    }
-
     private struct Activation: Decodable, Sendable {
         let activated: String
     }
@@ -743,7 +850,7 @@ private struct AccountSettings: View {
     @State private var codexModel = ""
     @State private var codexModels: [CatalogModel] = []
     @State private var claudeCatalog: [CatalogModel] = []
-    @State private var preview: Preview?
+    @State private var preview: LoginPreview?
     @State private var label = ""
     @State private var storageAcknowledged = false
     @State private var operationRunning = false
@@ -777,7 +884,7 @@ private struct AccountSettings: View {
                     Task { await perform {
                         storageAcknowledged = false
                         preview = try await Task.detached {
-                            try Snapshot.requestPayload(.enrollmentPreview) as Preview
+                            try Snapshot.requestPayload(.enrollmentPreview) as LoginPreview
                         }.value
                     } }
                 }

@@ -4,12 +4,64 @@ import os
 import shutil
 import subprocess
 import sys
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..contracts import Binding, verify_binding
 from ..domain import Account, Availability
 from ..rules import CLAUDE_FRESHNESS
+
+# Availability.reason when Claude Code's own login works but cswap's saved
+# copy of it is spent. Re-saving the current login (accounts.repair) fixes it.
+SAVED_LOGIN_STALE = "saved_login_stale"
+
+
+def live_login_verdict(email: str, organization: str) -> str:
+    """Judge Claude Code's live login for an enrolled (email, organization).
+
+    cswap quarantines a slot after one invalid_grant and binds the strike to
+    the refresh-token generation it sent. Claude Code may have rotated past
+    that generation since, leaving its own login working while cswap's saved
+    copy is spent. Reads the pinned cswap's files and the live credential;
+    writes nothing.
+
+    - "outlived": the slot is struck, and Claude Code holds a newer generation.
+    - "dead": Claude Code's login has lapsed, or is the struck generation.
+    - "healthy": the slot is not struck.
+    - "unknown": another login is live, or something could not be read.
+    """
+    try:
+        from claude_swap import oauth
+        from claude_swap.switcher import ClaudeAccountSwitcher
+
+        with (
+            open(os.devnull, "w", encoding="utf-8") as sink,
+            redirect_stdout(sink),
+            redirect_stderr(sink),
+        ):
+            switcher = ClaudeAccountSwitcher(interactive=False)
+            identity = switcher._get_current_identity_triple()
+            if identity is None or identity[:2] != (email, organization):
+                return "unknown"
+            live = switcher._read_credentials()
+            if not live or not oauth.extract_oauth_data(live):
+                return "unknown"
+            lapses = oauth.login_expires_at_epoch(live)
+            if lapses is not None and lapses <= datetime.now(UTC).timestamp():
+                return "dead"
+            slot = switcher._find_account_slot(
+                switcher._get_sequence_data() or {}, email, organization
+            )
+            if slot is None:
+                return "unknown"
+            entry = switcher._usage_store.entries({slot: (email, organization)})[slot]
+            if not entry.token_dead():
+                return "healthy"
+            fingerprint = oauth.credential_fingerprint(live)
+            return "dead" if entry.token_dead(stored_fp=fingerprint) else "outlived"
+    except Exception:  # noqa: BLE001 - an unreadable store proves nothing
+        return "unknown"
 
 
 def resolve_cswap():
@@ -196,8 +248,14 @@ class Cswap:
             )
             if valid_age:
                 observed_at = now - timedelta(seconds=age)
+            reason = status or ""
             if status == "relogin_required":
                 state = "reauth"
+                if self._live_login_current(row):
+                    # Claude Code holds a newer login than the one cswap
+                    # condemned. Usage is still unreadable until the slot is
+                    # re-saved, so this is "unknown", never "ready".
+                    state, reason = "unknown", SAVED_LOGIN_STALE
             elif (status == "ok" and windows and valid_age) and all(
                 isinstance(window.get("pct"), (int, float)) for window in windows
             ):
@@ -215,11 +273,27 @@ class Cswap:
                 state,
                 reset,
                 observed_at,
-                status or "",
+                reason,
                 _usage_percentage(known_usage.get("fiveHour")),
                 _usage_percentage(known_usage.get("sevenDay")),
             )
         return result
+
+    def _live_login_current(self, row):
+        """Whether the active slot's dead-login verdict is only about cswap's copy.
+
+        See :func:`live_login_verdict`. Any doubt answers False, which keeps
+        "Sign-in required".
+        """
+        bundled = Path(sys.executable).absolute().with_name("cswap")
+        if not (self.bundled or Path(self.argv[0]).resolve() == bundled.resolve()):
+            return False
+        email = row.get("email")
+        if row.get("active") is not True or not isinstance(email, str):
+            return False
+        return (
+            live_login_verdict(email, row.get("organizationUuid") or "") == "outlived"
+        )
 
     def activate(self, account, accounts):
         reference = account.backend_ref

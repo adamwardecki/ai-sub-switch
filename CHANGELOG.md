@@ -8,5 +8,6 @@
 - Continue in a new tab with the source transcript for a model or provider change.
 - Configure subscription order and model mappings in TOML. Preview the choice before enabling live recovery.
 - Keep a local record of recovery attempts and stop for inspection when a submission cannot be confirmed.
+- Show a Claude subscription as signed in when only the switcher's saved copy of its login is spent, and repair a saved login from the menu without enrolling the account again.
 
 The live recovery paths were exercised on Conductor 0.100.0. This is an alpha release for macOS.
