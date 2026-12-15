@@ -111,7 +111,9 @@ def load_catalog(
         rows = config["models"]
         labels = entry.get("effortLevelLabels") or {}
     except (KeyError, IndexError, TypeError) as exc:
-        raise CatalogError(f"Conductor's model catalog has no {harness} models") from exc
+        raise CatalogError(
+            f"Conductor's model catalog has no {harness} models"
+        ) from exc
     if not isinstance(rows, list) or not isinstance(labels, dict):
         raise CatalogError(f"Conductor's model catalog has no {harness} models")
     models = []

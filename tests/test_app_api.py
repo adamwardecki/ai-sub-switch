@@ -158,8 +158,11 @@ def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path, monke
     fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
     for module in (app_api, setup):
         monkeypatch.setattr(
-            module, "load_catalog",
-        lambda harness, version=None: load_catalog(harness, version, catalog=fixture),
+            module,
+            "load_catalog",
+            lambda harness, version=None: load_catalog(
+                harness, version, catalog=fixture
+            ),
         )
 
     config = tmp_path / "config.toml"

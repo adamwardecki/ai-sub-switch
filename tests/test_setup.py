@@ -191,7 +191,8 @@ def test_codex_setup_creates_the_default_conductor_adapter(tmp_path, monkeypatch
 
     fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
     monkeypatch.setattr(
-        setup, "load_catalog",
+        setup,
+        "load_catalog",
         lambda harness, version=None: load_catalog(harness, version, catalog=fixture),
     )
     path = tmp_path / "config.toml"
