@@ -164,6 +164,36 @@ def test_a_newer_user_turn_after_the_failure_is_not_blocked(tmp_path):
     assert Conductor(path).blocked("cx", SINCE, {"codex": "codex"}, now=now) is None
 
 
+def test_a_codex_turn_that_resumed_after_the_failure_is_not_blocked(tmp_path):
+    # Conductor can reuse the failed turnId when the user resumes.
+    path = blocked_codex(tmp_path)
+    add_agent_event(path, "cx", "t1", {"event": {"type": "turn.started"}}, event_id="s")
+    add_agent_event(
+        path, "cx", "t1", {"event": {"type": "turn.completed"}}, event_id="d"
+    )
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    assert Conductor(path).blocked("cx", SINCE, {"codex": "codex"}, now=now) is None
+
+
+def test_a_codex_block_survives_events_that_are_not_a_turn_boundary(tmp_path):
+    path = blocked_codex(tmp_path)
+    add_agent_event(
+        path, "cx", "t1", {"event": {"type": "codex.subAgentStatus"}}, event_id="sub"
+    )
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    turn = Conductor(path).blocked("cx", SINCE, {"codex": "codex"}, now=now)
+    assert turn is not None and turn.event_id == "fail"
+
+
+def test_a_later_usage_limit_failure_blocks_again(tmp_path):
+    path = blocked_codex(tmp_path)
+    add_agent_event(path, "cx", "t1", {"event": {"type": "turn.started"}}, event_id="s")
+    add_agent_event(path, "cx", "t1", LIMIT, event_id="again")
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    turn = Conductor(path).blocked("cx", SINCE, {"codex": "codex"}, now=now)
+    assert turn is not None and turn.event_id == "again"
+
+
 class _Backend:
     scope = "scope"
 

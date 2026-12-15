@@ -138,6 +138,29 @@ final class CoreTests: XCTestCase {
                        [UUID().uuidString.lowercased()])
         XCTAssertThrowsError(try validateSource(codex, harness: "codex", db: db))
     }
+    func codexLimit() -> [String: Any] {
+        ["event": ["type": "turn.failed", "error": [
+            "message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"]]]
+    }
+    func testCodexSourceThatResumedOnTheSameTurnIsRefused() throws {
+        // Conductor can reuse the failed turnId when the chat resumes.
+        let db = try sourceDatabase(harness: "codex", model: "gpt-6.2-sol")
+        try agentEvent(db, codexLimit(), index: 1)
+        let codex = try request(["model": "gpt-6.2-sol"])
+        try validateSource(codex, harness: "codex", db: db)
+        try agentEvent(db, ["event": ["type": "turn.started"]], index: 2)
+        try agentEvent(db, ["event": ["type": "turn.completed"]], index: 3)
+        XCTAssertThrowsError(try validateSource(codex, harness: "codex", db: db))
+        // A new usage limit after the resume blocks the turn again.
+        try agentEvent(db, codexLimit(), index: 4)
+        try validateSource(codex, harness: "codex", db: db)
+    }
+    func testCodexSourceStaysBlockedAfterEventsThatAreNotATurnBoundary() throws {
+        let db = try sourceDatabase(harness: "codex", model: "gpt-6.2-sol")
+        try agentEvent(db, codexLimit(), index: 1)
+        try agentEvent(db, ["event": ["type": "codex.subAgentStatus"]], index: 2)
+        try validateSource(try request(["model": "gpt-6.2-sol"]), harness: "codex", db: db)
+    }
     func testCodexLimitViewIsRecognisedFromTheCapture() throws {
         let lines = try String(contentsOf: fixtureURL("ax/codex-limit-view.txt"), encoding: .utf8)
             .split(separator: "\n").map { line -> (String, String) in

@@ -122,6 +122,8 @@ private func database() throws -> Database {
 private func verifySource(_ request: ContinuationRequest) throws -> String {
     let db = try database()
     try db.execute("BEGIN")
+    // validateSource refuses a Codex turn that went on after its latest usage
+    // limit, so the latest failure row below is the one still blocking it.
     try validateSource(request.source, harness: request.sourceHarness, db: db)
     // SQLite may evaluate json_extract before json_valid, so each one is guarded.
     // `failure` is one of two fixed strings, never request text.

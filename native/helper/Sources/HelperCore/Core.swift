@@ -116,14 +116,23 @@ public func validateSource(_ request: Request, harness: String, db: Database) th
         ORDER BY session_index
         """, [request.session, request.turn])
     if harness == "codex" {
-        let limited = try events.contains { event in
+        // Conductor can reuse the failed turnId when the chat resumes: any turn
+        // start, completion or failure after the latest usage-limit failure
+        // ends the block. Other events (codex.subAgentStatus…) do not.
+        var limited = false
+        for event in events {
             guard let content = event["content"],
                   let body = try JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any],
                   let raw = body["rawPayload"] as? [String: Any],
-                  let inner = raw["event"] as? [String: Any], inner["type"] as? String == "turn.failed",
-                  let error = inner["error"] as? [String: Any]
-            else { return false }
-            return error["codexErrorInfo"] as? String == "usageLimitExceeded"
+                  let inner = raw["event"] as? [String: Any],
+                  let type = inner["type"] as? String
+            else { continue }
+            if type == "turn.failed", let error = inner["error"] as? [String: Any],
+               error["codexErrorInfo"] as? String == "usageLimitExceeded" {
+                limited = true
+            } else if ["turn.started", "turn.completed", "turn.failed"].contains(type) {
+                limited = false
+            }
         }
         guard limited else { throw HelperError.refused("Source is not a confirmed Codex usage limit") }
         return

@@ -95,6 +95,29 @@ def _codex_failure(event) -> dict | None:
     return None
 
 
+TURN_BOUNDARIES = {"turn.started", "turn.completed", "turn.failed"}
+
+
+def _codex_block(selected):
+    """The latest usage-limit failure as (row, error), unless the turn went on.
+
+    Conductor can reuse the failed turnId when the chat resumes, so any turn
+    start, completion or failure after it ends the block. Other events (such
+    as codex.subAgentStatus) arrive after real failures and do not.
+    """
+    for position in range(len(selected) - 1, -1, -1):
+        item, value = selected[position]
+        error = _codex_failure(value)
+        if error is None:
+            continue
+        for _, later in selected[position + 1 :]:
+            inner = later.get("event")
+            if isinstance(inner, dict) and inner.get("type") in TURN_BOUNDARIES:
+                return None
+        return item, error
+    return None
+
+
 def codex_limit(events) -> bool:
     return any(_codex_failure(event) is not None for event in events)
 
@@ -249,14 +272,7 @@ class Conductor:
                 selected.append((item, body["rawPayload"]))
         payloads = [value for _, value in selected]
         if row["agent_type"] == "codex":
-            found = next(
-                (
-                    (item, error)
-                    for item, value in reversed(selected)
-                    if (error := _codex_failure(value)) is not None
-                ),
-                None,
-            )
+            found = _codex_block(selected)
             if found is None:
                 return None
             item, error = found
