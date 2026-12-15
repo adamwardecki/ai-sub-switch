@@ -147,7 +147,9 @@ class ConductorRetryAdapter:
         try:
             model = self._catalog(provider).model(candidate.model.model)
         except (OSError, ValueError, RuntimeError):
-            return False  # CatalogError is a ValueError.
+            # CatalogError is a ValueError. On Python 3.12 a symlink loop at
+            # Conductor's bin/claude makes resolve() raise RuntimeError.
+            return False
         # The helper cannot change effort in Conductor; it must be the default.
         return candidate.model.effort == model.default_effort
 

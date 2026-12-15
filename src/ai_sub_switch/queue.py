@@ -248,7 +248,7 @@ class Queue:
         descriptions = {
             "unstarted": "The helper did not start creating a continuation",
             "creating": "Inspect Conductor for a draft created during interruption",
-            "prepared": "Inspect the prepared Codex draft. The helper did not authorize Send",
+            "prepared": "Inspect the prepared draft. The helper did not authorize Send",
         }
         if phase not in descriptions:
             return

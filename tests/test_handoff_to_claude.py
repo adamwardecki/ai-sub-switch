@@ -1,15 +1,36 @@
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conductor_db import add_chat, add_user_turn, make_db
+from conductor_db import add_agent_event, add_chat, add_user_turn, make_db
+from test_capability_selection import ALTERNATE, SOURCE
+from test_capability_selection import DESTINATION as CODEX_ACCOUNT
+from test_capability_selection import NOW as TICK
+from test_capability_selection import config as selection_config
 
+from ai_sub_switch.adapters.conductor import continuation_prompt
 from ai_sub_switch.adapters.conductor_retry import ConductorRetryAdapter
-from ai_sub_switch.contracts import Binding, Candidate, PreparedAction, RecoveryIntent
-from ai_sub_switch.domain import Account, BlockedTurn, ModelChoice, RecoveryKey
+from ai_sub_switch.contracts import (
+    Binding,
+    Candidate,
+    HostWaiting,
+    PreparedAction,
+    RecoveryIntent,
+)
+from ai_sub_switch.coordinator import tick_hosts
+from ai_sub_switch.domain import (
+    Account,
+    Availability,
+    BlockedTurn,
+    ModelChoice,
+    ModelMapping,
+    RecoveryKey,
+)
+from ai_sub_switch.operations import OperationGate
 from ai_sub_switch.probe import Probe
+from ai_sub_switch.queue import Queue, decode_candidate
 
 NOW = datetime(2026, 12, 15, tzinfo=UTC)
 CLAUDE = Account("c1", "Mine", "claude", "me@example.invalid", True)
@@ -34,6 +55,15 @@ BINDING = Binding("claude", "c1", "claude:default", Path("/claude"), "default", 
 CANDIDATE = Candidate(CLAUDE, MODEL, BINDING, "continue_new_chat")
 KEY = RecoveryKey("conductor", "ws", "cx", "t1")
 INTENT = RecoveryIntent("b" * 32, KEY, KEY, CANDIDATE, None, "dest")
+CODEX_LIMIT = {
+    "event": {
+        "type": "turn.failed",
+        "error": {
+            "message": "You've hit your usage limit.",
+            "codexErrorInfo": "usageLimitExceeded",
+        },
+    }
+}
 
 
 class Desktop:
@@ -225,3 +255,151 @@ def test_submit_refuses_an_unknown_destination_provider(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         host.submit(intent, PreparedAction(INTENT.id, "dest"))
     assert not sends
+
+
+def test_submit_to_claude_waits_when_paused_after_the_checks(tmp_path, monkeypatch):
+    host, _, sends, checked = submit_host(tmp_path, monkeypatch)
+    host.queue = SimpleNamespace(get=lambda key: "1" if key == "paused" else None)
+    with pytest.raises(HostWaiting, match="paused"):
+        host.submit(INTENT, PreparedAction(INTENT.id, "dest"))
+    assert checked == [CLAUDE]
+    assert not sends
+
+
+class ClaudeLogin:
+    """The shared Claude login: SOURCE is active and exhausted, ALTERNATE ready."""
+
+    scope = "claude:default"
+
+    def __init__(self, steps):
+        self.steps = steps
+        self.current = SOURCE.id
+
+    def active(self, scope):
+        return self.current if scope == self.scope else None
+
+    def can_activate(self, account):
+        return account.provider == "claude"
+
+    def activate(self, account, binding):
+        self.steps.append(("activate", account.id))
+        self.current = account.id
+
+    def binding(self, account):
+        return Binding(
+            "claude", account.id, self.scope, Path("/claude"), "default", TICK
+        )
+
+    def usage(self, account, binding):
+        state = "exhausted" if account.id == SOURCE.id else "ready"
+        return Availability(account.id, state, None, TICK, "")
+
+    def fresh_for(self, account):
+        return timedelta(minutes=5)
+
+
+class CodexLogin:
+    def usage(self, account, binding):
+        return Availability(account.id, "exhausted", None, TICK, "")
+
+
+class FrontDesktop(Desktop):
+    def front(self):
+        return 1
+
+
+class Helper:
+    """The signed helper: creates the Claude draft, then sends the transcript."""
+
+    def __init__(self, path, steps, login):
+        self.path, self.steps, self.login = path, steps, login
+
+    def prepare_continuation(self, turn, intent):
+        self.steps.append(("prepare", self.login.current))
+        add_chat(
+            self.path,
+            "dest",
+            agent="claude",
+            model="opus-5-5-1m",
+            claude_effort="high",
+            codex_effort="low",
+        )
+        return PreparedAction(intent.id, "dest")
+
+    def submit_continuation(self, turn, intent, prepared, witness):
+        self.steps.append(("send", witness))
+        message = (
+            "@⟦Transcript⟧(.context%2Fattachments%2Ff1xtur%2F"
+            f"session-transcript-{turn.session_id}.md) "
+            + continuation_prompt(intent.id)
+        )
+        add_user_turn(self.path, "dest", "dest-turn", message=message)
+
+
+def codex_handoff(tmp_path, monkeypatch):
+    from ai_sub_switch.adapters import conductor_retry
+
+    monkeypatch.setattr(conductor_retry, "DATA", tmp_path)
+    monkeypatch.setattr(conductor_retry, "managed_version", lambda name: "2.1.332")
+    steps = []
+    monkeypatch.setattr(
+        conductor_retry,
+        "verify_default_claude_login",
+        lambda account: steps.append(("login", account.id)),
+    )
+    stamp = TICK.isoformat()
+    path = make_db(tmp_path / "conductor.db")
+    add_chat(path, "cx", agent="codex", model="gpt-6.2-sol", codex_effort="high")
+    add_user_turn(path, "cx", "t1", received_at=stamp)
+    add_agent_event(path, "cx", "t1", CODEX_LIMIT, event_id="limit", received_at=stamp)
+    login = ClaudeLogin(steps)
+    host = ConductorRetryAdapter(
+        "conductor", path, FrontDesktop(), login, None, dict(PROBES)
+    )
+    host.codex = SimpleNamespace(account=CODEX_ACCOUNT)  # the Codex source login
+    host.handoff = Helper(path, steps, login)
+    to_claude = ModelMapping("codex", "*", "claude", None, MODEL)
+    cfg = replace(selection_config(), mappings=(to_claude,), handoff=True)
+
+    def tick():
+        with Queue(tmp_path / "state") as queue:
+            host.queue = queue  # the adapter shares the coordinator's queue
+            gate = OperationGate(tmp_path / "lock", queue.has_uncertain)
+            providers = {"claude": login, "codex": CodexLogin()}
+            return tick_hosts([host], providers, cfg, queue, gate, TICK)
+
+    return path, steps, tick
+
+
+def test_coordinator_hands_a_codex_chat_to_an_inactive_claude_account(
+    tmp_path, monkeypatch
+):
+    """tick_hosts end to end with the real adapter and Conductor database:
+    busy gate, prepare, switch login, record it, binding check, record the
+    submission, Send without a witness, then the receipt."""
+    _, steps, tick = codex_handoff(tmp_path, monkeypatch)
+    assert tick() == {"conductor": "Recovery recorded by host"}
+    assert steps == [
+        ("prepare", SOURCE.id),
+        ("activate", ALTERNATE.id),
+        ("login", ALTERNATE.id),
+        ("send", None),
+    ]
+    with Queue(tmp_path / "state") as queue:
+        assert queue.get("active") == ALTERNATE.id
+        assert queue.get("account_since") == TICK.isoformat()
+        assert not queue.has_uncertain()
+        state, destination, submitted, candidate = queue.db.execute(
+            "SELECT state, prepared_destination, submitted_at, candidate FROM recovery"
+        ).fetchone()
+        assert (state, destination, submitted) == ("verified", "dest", TICK.isoformat())
+        assert decode_candidate(candidate).account == ALTERNATE
+
+
+def test_coordinator_waits_while_a_claude_chat_is_working(tmp_path, monkeypatch):
+    path, steps, tick = codex_handoff(tmp_path, monkeypatch)
+    add_chat(path, "busy", agent="claude", status="working")
+    assert tick() == {"conductor": "Waiting for shared login to be idle"}
+    assert steps == []
+    with Queue(tmp_path / "state") as queue:
+        assert queue.db.execute("SELECT state FROM recovery").fetchone() == ("pending",)

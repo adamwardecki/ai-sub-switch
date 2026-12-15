@@ -136,3 +136,70 @@ def test_transcript_filename_in_plain_text_is_not_an_attachment_receipt(handoff)
     with Queue(queue_db) as queue:
         (intent,) = queue.unresolved()
         assert Conductor(host_db).continuation_receipt(intent) is None
+
+
+def test_conductor_confirms_a_codex_chat_continued_in_claude(tmp_path):
+    host_db = tmp_path / "conductor.sqlite"
+    turn = BlockedTurn(
+        WORKSPACE,
+        SOURCE,
+        SOURCE_TURN,
+        "limit-event",
+        "codex",
+        ModelChoice("codex", "gpt-6.2-sol", "high"),
+        NOW,
+        None,
+    )
+    model = ModelChoice("claude", "opus-5-5-1m", "high")
+    target = Candidate(
+        Account("c1", "Mine", "claude", "fixture@example.invalid", True),
+        model,
+        Binding("claude", "c1", "claude:default", Path("/claude"), "default", NOW),
+        "continue_new_chat",
+    )
+    with Queue(tmp_path / "recovery.sqlite") as queue:
+        queue.add(turn)
+        intent = queue.create_intent(turn, target)
+        assert queue.record_submission(intent, NOW, DESTINATION)
+        (intent,) = queue.unresolved()
+        content = (
+            f"@⟦Transcript of Source.md⟧(.context%2Fattachments%2Ff1xtur%2F"
+            f"session-transcript-{SOURCE}.md) Read the attached transcript and "
+            f"continue the unfinished request. Handoff reference AISUB-{intent.id}."
+        )
+        make_db(host_db, workspace=WORKSPACE)
+        add_chat(
+            host_db, SOURCE, agent="codex", model="gpt-6.2-sol", workspace=WORKSPACE
+        )
+        # The two effort columns differ, so reading the wrong one is caught.
+        add_chat(
+            host_db,
+            DESTINATION,
+            agent="claude",
+            model="opus-5-5-1m",
+            claude_effort="high",
+            codex_effort="low",
+            workspace=WORKSPACE,
+        )
+        add_user_turn(host_db, SOURCE, SOURCE_TURN, message="source")
+        add_user_turn(
+            host_db,
+            DESTINATION,
+            DESTINATION_TURN,
+            message=content,
+            event_id="sent-event",
+        )
+        receipt = Conductor(host_db).continuation_receipt(intent)
+        assert receipt is not None
+        assert receipt.destination_session == DESTINATION
+        assert receipt.destination_turn == DESTINATION_TURN
+        assert receipt.sent_event_id == "sent-event"
+        assert receipt.model == model
+        assert receipt.transcript_ref == f"session-transcript-{SOURCE}.md"
+        assert queue.reconcile_receipt(intent, receipt)
+        with sqlite3.connect(host_db) as db:
+            db.execute(
+                "UPDATE sessions SET claude_effort_level='low' WHERE id=?",
+                (DESTINATION,),
+            )
+        assert Conductor(host_db).continuation_receipt(intent) is None

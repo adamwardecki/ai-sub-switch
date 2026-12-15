@@ -181,10 +181,11 @@ def test_reconcile_retains_created_draft_for_attention_without_restarting(tmp_pa
         assert adapter.reconcile(intent) is None
         assert not queue.has_uncertain()
         assert not queue.pending()
-        state, destination = queue.db.execute(
-            "SELECT state,prepared_destination FROM recovery"
+        state, destination, detail = queue.db.execute(
+            "SELECT state,prepared_destination,detail FROM recovery"
         ).fetchone()
         assert (state, destination) == ("attention", DESTINATION)
+        assert detail == "Inspect the prepared draft. The helper did not authorize Send"
 
 
 CLAUDE_TURN_SOURCE = BlockedTurn(
