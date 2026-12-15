@@ -69,13 +69,13 @@ def select(cfg, host):
 
 
 def test_skips_unsupported_first_fallback():
-    cfg = replace(config(), handoff_consent=frozenset({"codex"}))
+    cfg = replace(config(), handoff=True)
     host = Host(Capabilities(True, True), lambda item: item.account != DESTINATION)
     assert select(cfg, host).account == ALTERNATE
 
 
 def test_retry_only_host_rejects_cross_provider():
-    cfg = replace(config(alternate=False), handoff_consent=frozenset({"codex"}))
+    cfg = replace(config(alternate=False), handoff=True)
     assert select(cfg, Host(Capabilities(same_chat_retry=True))) is None
 
 
@@ -83,9 +83,62 @@ def test_handoff_requires_mapping_and_consent():
     host = Host(Capabilities(True, True))
     cfg = config(alternate=False)
     assert select(cfg, host) is None
-    consented = replace(cfg, handoff_consent=frozenset({"codex"}))
+    consented = replace(cfg, handoff=True)
     assert select(replace(consented, mappings=()), host) is None
     selected = select(consented, host)
     assert selected.account == DESTINATION
     assert selected.action == "continue_new_chat"
     assert selected.model == CODEX
+
+
+CODEX_SOURCE = ModelChoice("codex", "gpt-astra", "high")
+CODEX_TURN = BlockedTurn("ws", "s", "t", "e", DESTINATION.id, CODEX_SOURCE, NOW, None)
+TO_CLAUDE = ModelMapping(
+    "codex", "*", "claude", None, ModelChoice("claude", "opus", "high")
+)
+
+
+class ActiveBackend(Backend):
+    def __init__(self, active):
+        self.current = active
+
+    def active(self, scope_id):
+        return self.current
+
+
+def select_codex(cfg, active):
+    from ai_sub_switch.rules import eligible_candidates, select_recovery
+
+    providers = {"claude": ActiveBackend(active), "codex": Backend()}
+    rejected = {}
+    found = eligible_candidates(
+        CODEX_TURN,
+        cfg,
+        Host(Capabilities(False, True)),
+        providers,
+        NOW,
+        rejections=rejected,
+    )
+    return select_recovery(CODEX_TURN, found), rejected
+
+
+def test_codex_source_hands_off_to_the_active_claude_account_first():
+    cfg = replace(config(), mappings=(TO_CLAUDE,), handoff=True)
+    selected, rejected = select_codex(cfg, ALTERNATE.id)
+    assert selected.account == ALTERNATE
+    assert selected.model == ModelChoice("claude", "opus", "high")
+    assert DESTINATION.id not in rejected  # the source is skipped, not "unsupported"
+
+
+def test_exact_mapping_wins_over_the_wildcard():
+    exact = ModelMapping(
+        "codex", "gpt-astra", "claude", None, ModelChoice("claude", "sonnet", "high")
+    )
+    cfg = replace(config(), mappings=(TO_CLAUDE, exact), handoff=True)
+    assert select_codex(cfg, SOURCE.id)[0].model.model == "sonnet"
+
+
+def test_handoff_off_blocks_both_directions():
+    cfg = replace(config(), mappings=(MAPPING, TO_CLAUDE))
+    assert select_codex(cfg, SOURCE.id)[0] is None
+    assert select(cfg, Host(Capabilities(False, True))) is None

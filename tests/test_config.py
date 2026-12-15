@@ -16,6 +16,7 @@ def test_example_encodes_two_claude_accounts_and_codex():
         "codex",
     ]
     assert any(mapping.target.provider == "codex" for mapping in config.mappings)
+    assert config.handoff is True
 
 
 @pytest.mark.parametrize(
@@ -25,6 +26,8 @@ def test_example_encodes_two_claude_accounts_and_codex():
         ('"claude-b", "codex"', '"typo", "codex"', "unknown"),
         ('provider = "codex"', 'provider = "unsupported"', "unsupported"),
         ("schema_version = 1", 'schema_version = 1\napi_key = "test"', "unknown"),
+        ("handoff = true", 'handoff_consent = ["codex"]', "unknown"),
+        ("handoff = true", 'handoff = "yes"', "true or false"),
     ],
 )
 def test_invalid_configuration_reports_the_problem(tmp_path, old, new, reason):

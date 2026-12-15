@@ -1,6 +1,6 @@
 schema_version = 1
 order = ["claude-a", "claude-b", "codex"]
-handoff_consent = ["codex"]
+handoff = true
 
 [[adapters]]
 id = "conductor"

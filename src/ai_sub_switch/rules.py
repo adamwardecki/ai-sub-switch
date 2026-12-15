@@ -13,17 +13,18 @@ CLAUDE_FRESHNESS = timedelta(minutes=5)
 def _mapped_model(
     source: ModelChoice, account: Account, config: Config
 ) -> ModelChoice | None:
-    matches = [
-        mapping
-        for mapping in config.mappings
-        if mapping.source_provider == source.provider
-        and mapping.source_model == source.model
-        and mapping.destination_provider == account.provider
-    ]
-    for scope in (account.id, None):
-        for mapping in matches:
-            if mapping.destination_account == scope:
-                return mapping.target
+    for model in (source.model, "*"):
+        matches = [
+            mapping
+            for mapping in config.mappings
+            if mapping.source_provider == source.provider
+            and mapping.source_model == model
+            and mapping.destination_provider == account.provider
+        ]
+        for scope in (account.id, None):
+            for mapping in matches:
+                if mapping.destination_account == scope:
+                    return mapping.target
     return source if source.provider == account.provider else None
 
 
@@ -46,10 +47,7 @@ def _candidate(
     features = host.capabilities(turn)
     if not (features.same_chat_retry if retry else features.transcript_handoff):
         return None, "Host does not support this recovery action"
-    if (
-        model.provider != turn.source.provider
-        and model.provider not in config.handoff_consent
-    ):
+    if model.provider != turn.source.provider and not config.handoff:
         return None, "Transcript transfer requires consent"
     if retry and not original and not backend.can_activate(account):
         return None, "Provider cannot activate this account"
@@ -117,9 +115,10 @@ def eligible_candidates(
         return ()
     read_time = clock if clock is not None else lambda: now
     eligible = []
+    retry_possible = host.capabilities(turn).same_chat_retry
     for account_id in dict.fromkeys((source.id, *config.order)):
         account = accounts.get(account_id)
-        if account is None:
+        if account is None or (account.id == source.id and not retry_possible):
             continue
         try:
             result, reason = _candidate(
@@ -131,6 +130,14 @@ def eligible_candidates(
             eligible.append(result)
         elif rejections is not None:
             rejections[account_id] = reason
+    if source.provider != "claude":
+        # No same-chat retry for this source: prefer a destination whose login is
+        # already active, so no shared login has to switch.
+        def switch_needed(candidate):
+            backend = providers[candidate.account.provider]
+            return backend.active(candidate.binding.scope_id) != candidate.account.id
+
+        eligible.sort(key=switch_needed)
     return tuple(eligible)
 
 

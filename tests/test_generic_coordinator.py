@@ -96,7 +96,7 @@ def run_tick(path, host, cfg, claude, codex):
 def test_independent_provider_handoff_does_not_mutate_claude(tmp_path):
     host = ObservingHost(Capabilities(True, True))
     claude = ActivatingBackend()
-    cfg = replace(config(), handoff_consent=frozenset({"codex"}))
+    cfg = replace(config(), handoff=True)
     run_tick(tmp_path, host, cfg, claude, Backend())
     assert [i.candidate.account for i in host.submitted] == [DESTINATION]
     assert not claude.activated
@@ -295,7 +295,7 @@ def test_recovery_accepts_live_reads_completed_after_tick_started(tmp_path):
 def test_uncertain_cross_provider_send_is_not_replayed_after_restart(tmp_path):
     host = ObservingHost(Capabilities(True, True))
     host.receipt = False
-    cfg = replace(config(), handoff_consent=frozenset({"codex"}))
+    cfg = replace(config(), handoff=True)
     claude = ActivatingBackend()
     result = run_tick(tmp_path, host, cfg, claude, Backend())
     assert result[host.instance_id] == "Submission is unconfirmed"

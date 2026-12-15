@@ -167,7 +167,7 @@ def load_config(path: Path) -> Config:
             "accounts",
             "mappings",
             "adapters",
-            "handoff_consent",
+            "handoff",
         },
         "configuration",
     )
@@ -201,12 +201,9 @@ def load_config(path: Path) -> Config:
             raise ConfigError("duplicate model mapping")
         mappings[key] = mapping
 
-    consent = frozenset(
-        _string(value, "handoff_consent entry")
-        for value in _list(data.get("handoff_consent", []), "handoff_consent")
-    )
-    if consent - PROVIDERS:
-        raise ConfigError("Unsupported provider in handoff consent")
+    handoff = data.get("handoff", False)
+    if type(handoff) is not bool:
+        raise ConfigError("handoff must be true or false")
     adapters = _adapters(data, path)
     database = adapters[0].database if adapters else Path(DEFAULT_DATABASE).expanduser()
     return Config(
@@ -214,6 +211,6 @@ def load_config(path: Path) -> Config:
         order,
         tuple(mappings.values()),
         database,
-        consent,
+        handoff,
         adapters,
     )

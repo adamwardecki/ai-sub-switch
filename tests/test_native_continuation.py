@@ -112,7 +112,7 @@ def test_app_requires_saved_consent_and_an_explicit_codex_profile(
     config_path = tmp_path / "config.toml"
     config_path.write_text(f"""
 schema_version = 1
-handoff_consent = ["codex"]
+handoff = true
 order = ["codex"]
 
 [[adapters]]
@@ -129,10 +129,7 @@ backend_ref = "fixture@example.invalid"
     config = load_config(config_path)
     backend = app_monitor.configured_codex(config)
     assert backend is not None and backend.profile == profile.resolve()
-    assert (
-        app_monitor.configured_codex(replace(config, handoff_consent=frozenset()))
-        is None
-    )
+    assert app_monitor.configured_codex(replace(config, handoff=False)) is None
     without_profile = replace(
         config, adapters=(replace(config.adapters[0], codex_profile=None),)
     )

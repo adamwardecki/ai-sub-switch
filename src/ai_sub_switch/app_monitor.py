@@ -43,7 +43,7 @@ def conductor_busy(observer: Conductor) -> bool | None:
 
 
 def configured_codex(config):
-    if "codex" not in config.handoff_consent:
+    if not config.handoff:
         return None
     accounts = [
         item for item in config.accounts if item.enabled and item.provider == "codex"

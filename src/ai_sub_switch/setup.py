@@ -47,7 +47,7 @@ def codex_fallback_status(config: Config) -> dict:
         and codex_target(config) is not None
     )
     return {
-        "enabled": "codex" in config.handoff_consent,
+        "enabled": config.handoff,
         "configured": configured,
         "model": codex_target(config),
     }
@@ -154,14 +154,7 @@ def set_codex_fallback(
                 and rule["destination_provider"] == "codex"
             ):
                 rule.update(target_model=target.id, effort=target.default_effort)
-    consent = [
-        provider
-        for provider in document.get("handoff_consent", [])
-        if provider != "codex"
-    ]
-    if enabled:
-        consent.append("codex")
-    document["handoff_consent"] = consent
+    document["handoff"] = enabled
     return codex_fallback_status(_save_config(path, document, original))
 
 
