@@ -8,9 +8,25 @@ private let draftsURL = URL(fileURLWithPath: conductorDatabase)
 private let catalogURL = URL(fileURLWithPath: conductorDatabase)
     .deletingLastPathComponent().appendingPathComponent("local-storage.subsystem.model-catalog-cache-v1.json")
 
-/// Resolve the requested Codex model in Conductor's own catalog; unknown ids are refused.
-private func codexTarget(_ request: ContinuationRequest) throws -> HarnessTarget {
-    try HarnessCatalog(data: Data(contentsOf: catalogURL), harness: "codex", version: nil)
+/// The Claude Code version Conductor manages: bin/claude links to
+/// agent-binaries/claude/<version>/claude in Conductor's data directory.
+/// Anything else is refused rather than guessed.
+private func managedClaudeVersion() throws -> String {
+    let data = URL(fileURLWithPath: conductorDatabase).deletingLastPathComponent()
+    let binary = data.appendingPathComponent("bin/claude").resolvingSymlinksInPath()
+    let parts = Array(binary.pathComponents.suffix(4))
+    guard parts.count == 4, parts[0] == "agent-binaries", parts[1] == "claude", parts[3] == "claude",
+          parts[2].range(of: #"\A[0-9]+(\.[0-9]+)*\z"#, options: .regularExpression) != nil,
+          binary.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().path == data.resolvingSymlinksInPath().path
+    else { throw HelperError.refused("The installed Claude Code version is unknown") }
+    return parts[2]
+}
+
+/// Resolve the requested model in Conductor's own catalog; unknown ids are refused.
+private func harnessTarget(_ request: ContinuationRequest) throws -> HarnessTarget {
+    let version = request.targetHarness == "claude" ? try managedClaudeVersion() : nil
+    return try HarnessCatalog(data: Data(contentsOf: catalogURL), harness: request.targetHarness, version: version)
         .target(model: request.targetModel, effort: request.targetEffort)
 }
 private let composerLabel = "What do you want to work on?"
@@ -110,20 +126,29 @@ private func database() throws -> Database {
 private func verifySource(_ request: ContinuationRequest) throws -> String {
     let db = try database()
     try db.execute("BEGIN")
-    try validateSource(request.source, harness: "claude", db: db)
+    try validateSource(request.source, harness: request.sourceHarness, db: db)
     // SQLite may evaluate json_extract before json_valid, so each one is guarded.
+    // `failure` is one of two fixed strings, never request text.
+    let failure = request.sourceHarness == "codex"
+        ? """
+          AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.event.type') END='turn.failed'
+          AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.event.error.codexErrorInfo') END='usageLimitExceeded'
+          """
+        : """
+          AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.type') END='assistant'
+          AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.error') END='rate_limit'
+          AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.api_error_status') END=429
+          AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.parent_tool_use_id') END IS NULL
+          AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.agent_id') END IS NULL
+          """
     let latest = try db.rows("""
         SELECT event_id FROM session_events WHERE session_id=? AND event_type='agent'
         AND reverted_at IS NULL AND json_valid(content)
         AND CASE WHEN json_valid(content) THEN json_extract(content,'$.turnId') END=?
-        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.type') END='assistant'
-        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.error') END='rate_limit'
-        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.api_error_status') END=429
-        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.parent_tool_use_id') END IS NULL
-        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.agent_id') END IS NULL
+        \(failure)
         ORDER BY session_index DESC LIMIT 1
         """, [request.source.session, request.source.turn])
-    guard latest.first?["event_id"] == request.event else { throw HelperError.refused("Quota failure changed") }
+    guard latest.first?["event_id"] == request.event else { throw HelperError.refused("Usage limit failure changed") }
     let titles = try db.rows("""
         SELECT s.id,s.title FROM sessions s JOIN workspaces w ON w.local_id=s.workspace_id
         WHERE s.workspace_id=? AND w.state='ready' AND COALESCE(w.hosting_server_url,'') IN ('','/')
@@ -279,7 +304,7 @@ func restartRetry(_ request: Request) throws {
 }
 
 private func sendControl(_ request: ContinuationRequest, ui: ChatUI, title: String) throws -> Node {
-    let composerLabel = try codexTarget(request).composerLabel
+    let composerLabel = try harnessTarget(request).composerLabel
     _ = try ui.one { $0.role == "AXPopUpButton" && $0.title == composerLabel }
     let attachment = try ui.one { $0.role == "AXButton" && $0.title.hasPrefix("Remove ") }
     let transcriptLabel = "Transcript of \(title).md"
@@ -361,7 +386,7 @@ private func verifiedLaunch(_ witness: ContinuationWitness, conductor: pid_t) th
 }
 
 func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) throws -> String {
-    let target = try codexTarget(request)
+    let target = try harnessTarget(request)
     let source = request.source
     _ = try verifySource(request)
     try openRecoveryChat(source)
@@ -373,10 +398,12 @@ func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) t
     let sourceEditor = try activeEditor(initial)
     let sourceValue = (attribute(sourceEditor.element, kAXValueAttribute as String) as? String)?
         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let view = initial.nodes.map { ($0.role, $0.title) }
+    let limited = request.sourceHarness == "codex" ? codexLimitIndex(view) : quotaRetryIndex(view)
     guard try draftMarkdown(source.session).isEmpty,
           sourceValue.isEmpty || sourceValue == composerLabel,
-          quotaRetryIndex(initial.nodes.map { ($0.role, $0.title) }) != nil
-    else { throw HelperError.refused("Source quota view or draft has changed") }
+          limited != nil
+    else { throw HelperError.refused("Source usage limit view or draft has changed") }
     let picker = try initial.one { $0.role == "AXPopUpButton" && $0.title.hasPrefix("Change agent (") }
     let existing = try workspaceSessions(source.workspace)
     try ledger.beginContinuation(request)
@@ -471,13 +498,21 @@ func prepareContinuation(_ request: ContinuationRequest, ledger: IntentLedger) t
 }
 
 func sendContinuation(_ request: ContinuationRequest, ledger: IntentLedger) throws {
-    guard let destination = request.destination, let witness = request.witness
+    guard let destination = request.destination
     else { throw HelperError.refused("Missing continuation destination") }
+    // Only a Codex destination runs from a bound profile the engine witnessed.
+    let witness: ContinuationWitness?
+    if request.targetHarness == "codex" {
+        guard let evidence = request.witness else { throw HelperError.refused("Missing destination evidence") }
+        witness = evidence
+    } else {
+        witness = nil
+    }
     let title = try verifySource(request)
     try validateContinuationDestination(request, destination: destination, db: database())
     let ui = try chatUI(workspace: request.source.workspace)
     try requireChat(ui, destination)
-    try verifiedLaunch(witness, conductor: ui.pid)
+    if let witness { try verifiedLaunch(witness, conductor: ui.pid) }
     let markdown = try draftMarkdown(destination)
     guard request.matchesDraft(markdown) else { throw HelperError.refused("The saved continuation draft was edited") }
     _ = try sendControl(request, ui: ui, title: title)
@@ -498,7 +533,11 @@ func sendContinuation(_ request: ContinuationRequest, ledger: IntentLedger) thro
     try ledger.authorizeContinuationSend(
         request, digest: ContinuationRequest.digest(Data(markdown.utf8)) + exportedDigest
     )
-    try verifiedLaunch(witness, conductor: front())
+    if let witness {
+        try verifiedLaunch(witness, conductor: front())
+    } else {
+        guard try front() == ui.pid else { throw HelperError.refused("Conductor changed") }
+    }
     guard AXUIElementPerformAction(currentSend.element, kAXPressAction as CFString) == .success
     else { throw HelperError.refused("Conductor Send is unconfirmed") }
 }

@@ -160,12 +160,16 @@ public func quotaRetryIndex(_ nodes: [(String, String)]) -> Int? {
     return candidate
 }
 
-/// The Codex limit view. Matched on the error text until the Conductor 0.103.0
-/// capture (tests/fixtures/ax/codex-limit-view.txt) pins it down.
+/// The Codex limit view, as captured from Conductor 0.103.0
+/// (tests/fixtures/ax/codex-limit-view.txt): the text "Usage limit reached"
+/// directly followed by the button "see error". The capture lists only these
+/// roles, so containers and other roles between the two do not break the pair.
 public func codexLimitIndex(_ nodes: [(String, String)]) -> Int? {
-    nodes.lastIndex {
-        $0.0 == "AXStaticText" && $0.1.range(of: "hit your usage limit", options: .caseInsensitive) != nil
-    }
+    let captured: Set<String> = ["AXStaticText", "AXButton", "AXPopUpButton", "AXMenuItem", "AXTextField", "AXTextArea"]
+    let shown = nodes.indices.filter { captured.contains(nodes[$0].0) }
+    return zip(shown, shown.dropFirst()).reversed().first { text, button in
+        nodes[text] == ("AXStaticText", "Usage limit reached") && nodes[button] == ("AXButton", "see error")
+    }?.0
 }
 
 public final class IntentLedger {

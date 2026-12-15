@@ -138,11 +138,28 @@ final class CoreTests: XCTestCase {
                        [UUID().uuidString.lowercased()])
         XCTAssertThrowsError(try validateSource(codex, harness: "codex", db: db))
     }
-    func testCodexLimitViewIsRecognised() {
-        // Inline nodes until the Conductor 0.103.0 capture (tests/fixtures/ax/codex-limit-view.txt) lands.
-        let view = [("AXStaticText", "Codex error: You’ve hit your usage limit. … try again at 3:03 AM."), ("AXButton", "Retry")]
-        XCTAssertEqual(codexLimitIndex(view), 0)
+    func testCodexLimitViewIsRecognisedFromTheCapture() throws {
+        let lines = try String(contentsOf: fixtureURL("ax/codex-limit-view.txt"), encoding: .utf8)
+            .split(separator: "\n").map { line -> (String, String) in
+                let parts = line.split(separator: "|", maxSplits: 1).map(String.init)
+                return (parts[0], parts.count > 1 ? parts[1] : "")
+            }
+        XCTAssertEqual(codexLimitIndex(lines), 0)
         XCTAssertNil(codexLimitIndex([("AXStaticText", "All good")]))
-        XCTAssertNil(codexLimitIndex([("AXButton", "You’ve hit your usage limit")]))
+    }
+    func testCodexLimitViewNeedsTheExactPair() {
+        let pair = [("AXStaticText", "Usage limit reached"), ("AXButton", "see error")]
+        // The live walk includes containers the capture filtered out.
+        XCTAssertEqual(codexLimitIndex([("AXGroup", ""), pair[0], ("AXGroup", ""), pair[1]]), 1)
+        XCTAssertEqual(codexLimitIndex(pair + [("AXStaticText", "later")] + pair), 3)
+        // A chat message that only mentions the limit is not the view.
+        XCTAssertNil(codexLimitIndex([("AXStaticText", "You’ve hit your usage limit. Usage limit reached?"),
+                                      ("AXButton", "see error")]))
+        XCTAssertNil(codexLimitIndex([("AXStaticText", "We talked about the usage limit"), ("AXButton", "Retry")]))
+        // The text alone, or followed by anything but "see error", is not the view.
+        XCTAssertNil(codexLimitIndex([pair[0]]))
+        XCTAssertNil(codexLimitIndex([pair[0], ("AXButton", "Retry"), pair[1]]))
+        XCTAssertNil(codexLimitIndex([pair[0], ("AXStaticText", "see error")]))
+        XCTAssertNil(codexLimitIndex([pair[1], pair[0]]))
     }
 }
