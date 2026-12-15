@@ -87,27 +87,46 @@ public final class Database {
     public func execute(_ sql: String, _ bindings: [String] = []) throws { _ = try rows(sql, bindings) }
 }
 
-public func validateSource(_ request: Request, db: Database) throws {
+public func validateSource(_ request: Request, harness: String = "claude", db: Database) throws {
+    guard ["claude", "codex"].contains(harness) else { throw HelperError.refused("Unsupported source harness") }
+    // One of two fixed column names, never request text.
+    let effort = harness == "codex" ? "codex_thinking_level" : "claude_effort_level"
     let sessions = try db.rows("""
         SELECT s.* FROM sessions s JOIN workspaces w ON w.local_id=s.workspace_id
-        WHERE s.id=? AND s.workspace_id=? AND s.agent_type='claude'
+        WHERE s.id=? AND s.workspace_id=? AND s.agent_type=?
         AND s.status IN ('idle','error') AND COALESCE(s.is_hidden,0)=0 AND w.state='ready'
-        """, [request.session, request.workspace])
+        """, [request.session, request.workspace, harness])
     guard let source = sessions.first, sessions.count == 1,
-          source["model"] == request.model, source["claude_effort_level"] == request.effort
+          source["model"] == request.model, source[effort] == request.effort
     else { throw HelperError.refused("Source chat or model changed") }
-    let messages = try db.rows("""
-        SELECT turn_id,cancelled_at,sent_at FROM session_messages WHERE session_id=? AND role='user'
-        ORDER BY COALESCE(sent_at,created_at) DESC,rowid DESC LIMIT 1
+    // User turns are session_events since Conductor 0.103.0. The newest one
+    // must be this turn, sent; an unreadable newest row is refused, not skipped.
+    let turns = try db.rows("""
+        SELECT CASE WHEN json_valid(content) THEN json_extract(content,'$.turnId') END turn,
+               CASE WHEN json_valid(content) THEN json_extract(content,'$.state') END state
+        FROM session_events WHERE session_id=? AND event_type='userMessage' AND reverted_at IS NULL
+        ORDER BY session_index DESC LIMIT 1
         """, [request.session])
-    guard let message = messages.first, message["turn_id"] == request.turn,
-          message["cancelled_at"] == nil, message["sent_at"] != nil
+    guard let latest = turns.first, latest["turn"] == request.turn, latest["state"] == "sent"
     else { throw HelperError.refused("Source turn changed or was cancelled") }
     let events = try db.rows("""
         SELECT content FROM session_events WHERE session_id=? AND event_type='agent'
         AND reverted_at IS NULL AND json_valid(content) AND json_extract(content,'$.turnId')=?
         ORDER BY session_index
         """, [request.session, request.turn])
+    if harness == "codex" {
+        let limited = try events.contains { event in
+            guard let content = event["content"],
+                  let body = try JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any],
+                  let raw = body["rawPayload"] as? [String: Any],
+                  let inner = raw["event"] as? [String: Any], inner["type"] as? String == "turn.failed",
+                  let error = inner["error"] as? [String: Any]
+            else { return false }
+            return error["codexErrorInfo"] as? String == "usageLimitExceeded"
+        }
+        guard limited else { throw HelperError.refused("Source is not a confirmed Codex usage limit") }
+        return
+    }
     var rejection = false
     var failure = false
     for event in events {
@@ -138,6 +157,14 @@ public func quotaRetryIndex(_ nodes: [(String, String)]) -> Int? {
         }
     }
     return candidate
+}
+
+/// The Codex limit view. Matched on the error text until the Conductor 0.103.0
+/// capture (tests/fixtures/ax/codex-limit-view.txt) pins it down.
+public func codexLimitIndex(_ nodes: [(String, String)]) -> Int? {
+    nodes.lastIndex {
+        $0.0 == "AXStaticText" && $0.1.range(of: "hit your usage limit", options: .caseInsensitive) != nil
+    }
 }
 
 public final class IntentLedger {

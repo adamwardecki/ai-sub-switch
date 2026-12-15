@@ -9,8 +9,8 @@ private let catalogURL = URL(fileURLWithPath: conductorDatabase)
     .deletingLastPathComponent().appendingPathComponent("local-storage.subsystem.model-catalog-cache-v1.json")
 
 /// Resolve the requested Codex model in Conductor's own catalog; unknown ids are refused.
-private func codexTarget(_ request: ContinuationRequest) throws -> CodexTarget {
-    try CodexCatalog(data: Data(contentsOf: catalogURL))
+private func codexTarget(_ request: ContinuationRequest) throws -> HarnessTarget {
+    try HarnessCatalog(data: Data(contentsOf: catalogURL), harness: "codex", version: nil)
         .target(model: request.targetModel, effort: request.targetEffort)
 }
 private let composerLabel = "What do you want to work on?"

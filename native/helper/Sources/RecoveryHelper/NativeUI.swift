@@ -84,7 +84,7 @@ func snapshot(_ request: Request) throws -> (pid_t, [Node]) {
 func validate(_ request: Request) throws {
     let db = try Database(path: conductorDatabase, readOnly: true)
     try db.execute("BEGIN")
-    try validateSource(request, db: db)
+    try validateSource(request, harness: "claude", db: db)
 }
 
 func retryButton(_ request: Request) throws -> (pid_t, AXUIElement) {

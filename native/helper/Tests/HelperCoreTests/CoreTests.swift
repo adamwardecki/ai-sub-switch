@@ -61,27 +61,82 @@ final class CoreTests: XCTestCase {
         try Database(path: other, readOnly: false).execute("PRAGMA user_version=2")
         XCTAssertThrowsError(try IntentLedger(path: other))
     }
-    func testSourceValidationRejectsStaleOrCancelledTurns() throws {
+    /// A Conductor database with the real column names, one source chat and its user turn.
+    func sourceDatabase(harness: String, model: String) throws -> Database {
         let db = try Database(path: ":memory:", readOnly: false)
         try db.execute("CREATE TABLE workspaces(local_id TEXT,state TEXT)")
-        try db.execute("CREATE TABLE sessions(id TEXT,workspace_id TEXT,agent_type TEXT,status TEXT,is_hidden INTEGER,model TEXT,claude_effort_level TEXT)")
-        try db.execute("CREATE TABLE session_messages(session_id TEXT,role TEXT,turn_id TEXT,cancelled_at TEXT,sent_at TEXT,created_at TEXT)")
-        try db.execute("CREATE TABLE session_events(session_id TEXT,event_type TEXT,reverted_at TEXT,content TEXT,session_index INTEGER)")
+        try db.execute("CREATE TABLE sessions(id TEXT,workspace_id TEXT,agent_type TEXT,status TEXT,is_hidden INTEGER,model TEXT,claude_effort_level TEXT,codex_thinking_level TEXT)")
+        try db.execute("CREATE TABLE session_events(session_id TEXT,event_type TEXT,reverted_at TEXT,content TEXT,session_index INTEGER,event_id TEXT)")
         try db.execute("INSERT INTO workspaces VALUES(?, 'ready')", [workspace])
-        try db.execute("INSERT INTO sessions VALUES(?,?,'claude','idle',0,'sonnet','high')", [session,workspace])
-        try db.execute("INSERT INTO session_messages VALUES(?,'user',?,NULL,'2026-11-26T10:00:00Z','2026-11-26T10:00:00Z')", [session,turn])
-        for (index, raw) in [
-            ["type":"rate_limit_event","rate_limit_info":["status":"rejected","rateLimitType":"five_hour","resetsAt":1795700000]],
-            ["type":"assistant","error":"rate_limit","api_error_status":429]
-        ].enumerated() {
-            let data = try JSONSerialization.data(withJSONObject: ["turnId":turn,"rawPayload":raw])
-            try db.execute("INSERT INTO session_events VALUES(?,'agent',NULL,?,?)", [session,String(data:data,encoding:.utf8)!,String(index)])
-        }
+        // Both effort columns are set on every chat; give them different values.
+        let (claude, codex) = harness == "codex" ? ("low", "high") : ("high", "low")
+        try db.execute("INSERT INTO sessions VALUES(?,?,?,'idle',0,?,?,?)", [session, workspace, harness, model, claude, codex])
+        try userTurn(db, turn: turn, index: 0)
+        return db
+    }
+    func userTurn(_ db: Database, turn: String, index: Int, state: String = "sent") throws {
+        let data = try JSONSerialization.data(withJSONObject: ["turnId": turn, "state": state, "message": "go"])
+        try db.execute("INSERT INTO session_events VALUES(?,'userMessage',NULL,?,?,?)",
+                       [session, String(decoding: data, as: UTF8.self), String(index), "user-\(index)"])
+    }
+    func agentEvent(_ db: Database, _ raw: [String: Any], index: Int) throws {
+        let data = try JSONSerialization.data(withJSONObject: ["turnId": turn, "rawPayload": raw])
+        try db.execute("INSERT INTO session_events VALUES(?,'agent',NULL,?,?,?)",
+                       [session, String(decoding: data, as: UTF8.self), String(index), "agent-\(index)"])
+    }
+    func testSourceValidationRejectsStaleOrCancelledTurns() throws {
+        let db = try sourceDatabase(harness: "claude", model: "sonnet")
+        try agentEvent(db, ["type":"rate_limit_event","rate_limit_info":["status":"rejected","rateLimitType":"five_hour","resetsAt":1795700000]], index: 1)
+        try agentEvent(db, ["type":"assistant","error":"rate_limit","api_error_status":429], index: 2)
+        try validateSource(try request(), harness: "claude", db: db)
         try validateSource(try request(), db: db)
-        XCTAssertThrowsError(try validateSource(try request(["model":"opus"]), db: db))
-        try db.execute("UPDATE session_messages SET cancelled_at='now'")
-        XCTAssertThrowsError(try validateSource(try request(), db: db))
-        try db.execute("UPDATE session_messages SET cancelled_at=NULL,turn_id=?", [UUID().uuidString])
-        XCTAssertThrowsError(try validateSource(try request(), db: db))
+        XCTAssertThrowsError(try validateSource(try request(["model":"opus"]), harness: "claude", db: db))
+        XCTAssertThrowsError(try validateSource(try request(["effort":"low"]), harness: "claude", db: db))
+        XCTAssertThrowsError(try validateSource(try request(), harness: "codex", db: db))
+        try db.execute("UPDATE session_events SET content=json_set(content,'$.state','cancelled') WHERE event_type='userMessage'")
+        XCTAssertThrowsError(try validateSource(try request(), harness: "claude", db: db))
+        try db.execute("UPDATE session_events SET content=json_set(content,'$.state','sent','$.turnId',?) WHERE event_type='userMessage'",
+                       [UUID().uuidString.lowercased()])
+        XCTAssertThrowsError(try validateSource(try request(), harness: "claude", db: db))
+    }
+    func testSourceValidationUsesTheNewestUserTurnAndFailsClosed() throws {
+        let db = try sourceDatabase(harness: "claude", model: "sonnet")
+        try agentEvent(db, ["type":"rate_limit_event","rate_limit_info":["status":"rejected","rateLimitType":"five_hour","resetsAt":1795700000]], index: 1)
+        try agentEvent(db, ["type":"assistant","error":"rate_limit","api_error_status":429], index: 2)
+        try validateSource(try request(), harness: "claude", db: db)
+        // A newer turn replaces the blocked one.
+        try userTurn(db, turn: UUID().uuidString.lowercased(), index: 3)
+        XCTAssertThrowsError(try validateSource(try request(), harness: "claude", db: db))
+        // A reverted newer turn does not count.
+        try db.execute("UPDATE session_events SET reverted_at='now' WHERE session_index=3")
+        try validateSource(try request(), harness: "claude", db: db)
+        // An unreadable newest user turn is refused, not skipped.
+        try db.execute("INSERT INTO session_events VALUES(?,'userMessage',NULL,'not json',4,'bad')", [session])
+        XCTAssertThrowsError(try validateSource(try request(), harness: "claude", db: db))
+    }
+    func testCodexSourceNeedsTheUsageLimitEvent() throws {
+        let db = try sourceDatabase(harness: "codex", model: "gpt-6.2-sol")
+        try agentEvent(db, ["event": ["type": "turn.failed", "error": [
+            "message": "You've hit your usage limit. try again at Dec 5th, 2026 3:03 AM.",
+            "codexErrorInfo": "usageLimitExceeded"]]], index: 1)
+        let codex = try request(["model": "gpt-6.2-sol"])
+        try validateSource(codex, harness: "codex", db: db)
+        XCTAssertThrowsError(try validateSource(codex, harness: "claude", db: db))
+        // The Codex chat's effort is codex_thinking_level, not claude_effort_level.
+        XCTAssertThrowsError(try validateSource(try request(["model": "gpt-6.2-sol", "effort": "low"]), harness: "codex", db: db))
+        try db.execute("UPDATE session_events SET content=json_set(content,'$.rawPayload.event.error.codexErrorInfo','other') WHERE event_type='agent'")
+        XCTAssertThrowsError(try validateSource(codex, harness: "codex", db: db))
+        try db.execute("UPDATE session_events SET content=json_set(content,'$.rawPayload.event.error.codexErrorInfo','usageLimitExceeded','$.rawPayload.event.type','turn.completed') WHERE event_type='agent'")
+        XCTAssertThrowsError(try validateSource(codex, harness: "codex", db: db))
+        try db.execute("UPDATE session_events SET content=json_set(content,'$.rawPayload.event.type','turn.failed','$.turnId',?) WHERE event_type='agent'",
+                       [UUID().uuidString.lowercased()])
+        XCTAssertThrowsError(try validateSource(codex, harness: "codex", db: db))
+    }
+    func testCodexLimitViewIsRecognised() {
+        // Inline nodes until the Conductor 0.103.0 capture (tests/fixtures/ax/codex-limit-view.txt) lands.
+        let view = [("AXStaticText", "Codex error: You’ve hit your usage limit. … try again at 3:03 AM."), ("AXButton", "Retry")]
+        XCTAssertEqual(codexLimitIndex(view), 0)
+        XCTAssertNil(codexLimitIndex([("AXStaticText", "All good")]))
+        XCTAssertNil(codexLimitIndex([("AXButton", "You’ve hit your usage limit")]))
     }
 }

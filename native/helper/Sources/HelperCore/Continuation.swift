@@ -13,6 +13,8 @@ public struct ContinuationRequest {
 
     public let targetModel: String
     public let targetEffort: String
+    public let sourceHarness: String
+    public let targetHarness: String
 
     public init(data: Data) throws {
         guard data.count <= 16384,
@@ -21,6 +23,9 @@ public struct ContinuationRequest {
               CFGetTypeID(version) != CFBooleanGetTypeID(), version == 2,
               body["command"] as? String == "conductor.continue_new_chat",
               let phase = body["phase"] as? String, ["prepare", "send"].contains(phase),
+              let sourceHarness = body["source_harness"] as? String,
+              let targetHarness = body["target_harness"] as? String,
+              Set([sourceHarness, targetHarness]) == ["claude", "codex"],
               let targetModel = body["target_model"] as? String,
               targetModel.range(of: #"\A[A-Za-z0-9._-]{1,64}\z"#, options: .regularExpression) != nil,
               let targetEffort = body["target_effort"] as? String,
@@ -34,8 +39,13 @@ public struct ContinuationRequest {
         else { throw HelperError.refused("Invalid continuation request") }
 
         let sourceKeys: Set<String> = ["workspace", "session", "turn", "model", "effort"]
-        var keys = sourceKeys.union(["version", "command", "phase", "intent", "binding", "source_event", "target_model", "target_effort"])
-        if phase == "send" { keys.formUnion(["destination", "witness"]) }
+        var keys = sourceKeys.union(["version", "command", "phase", "intent", "binding", "source_event",
+                                     "target_model", "target_effort", "source_harness", "target_harness"])
+        if phase == "send" {
+            keys.insert("destination")
+            // Only a Codex destination has a bound profile to witness.
+            if targetHarness == "codex" { keys.insert("witness") }
+        }
         guard Set(body.keys) == keys else { throw HelperError.refused("Unexpected continuation request fields") }
 
         var sourceBody = body.filter { sourceKeys.contains($0.key) }
@@ -45,6 +55,8 @@ public struct ContinuationRequest {
         self.phase = phase
         self.targetModel = targetModel
         self.targetEffort = targetEffort
+        self.sourceHarness = sourceHarness
+        self.targetHarness = targetHarness
         self.intent = intent
         self.event = event
         if phase == "send" {
@@ -52,13 +64,14 @@ public struct ContinuationRequest {
                   uuid.uuidString.lowercased() != source.session
             else { throw HelperError.refused("Invalid destination chat") }
             destination = uuid.uuidString.lowercased()
-            witness = try ContinuationWitness(body["witness"])
+            witness = targetHarness == "codex" ? try ContinuationWitness(body["witness"]) : nil
         } else {
             destination = nil
             witness = nil
         }
         let identity = [source.workspace, source.session, source.turn, source.model,
-                        source.effort ?? "", event, binding, targetModel, targetEffort]
+                        source.effort ?? "", event, binding, targetModel, targetEffort,
+                        sourceHarness, targetHarness]
         correlation = Self.digest(try JSONSerialization.data(withJSONObject: identity))
     }
 
@@ -153,15 +166,17 @@ public func continuationDraftMarkdown(_ bytes: Data, session: String) throws -> 
 public func validateContinuationDestination(
     _ request: ContinuationRequest, destination: String, db: Database
 ) throws {
+    // One of two fixed column names, never request text.
+    let effort = request.targetHarness == "codex" ? "codex_thinking_level" : "claude_effort_level"
     let rows = try db.rows("""
         SELECT s.id FROM sessions s JOIN workspaces w ON w.local_id=s.workspace_id
-        WHERE s.id=? AND s.workspace_id=? AND s.agent_type='codex' AND s.model=?
-        AND s.codex_thinking_level=? AND s.status='idle' AND s.closed_at IS NULL AND COALESCE(s.is_hidden,0)=0
+        WHERE s.id=? AND s.workspace_id=? AND s.agent_type=? AND s.model=?
+        AND s.\(effort)=? AND s.status='idle' AND s.closed_at IS NULL AND COALESCE(s.is_hidden,0)=0
         AND w.state='ready' AND COALESCE(w.hosting_server_url,'') IN ('','/')
-        AND NOT EXISTS(SELECT 1 FROM session_messages m WHERE m.session_id=s.id)
-        """, [destination, request.source.workspace, request.targetModel, request.targetEffort])
+        AND NOT EXISTS(SELECT 1 FROM session_events e WHERE e.session_id=s.id AND e.event_type='userMessage')
+        """, [destination, request.source.workspace, request.targetHarness, request.targetModel, request.targetEffort])
     guard rows.count == 1, destination != request.source.session else {
-        throw HelperError.refused("Destination is no longer the expected empty Codex chat")
+        throw HelperError.refused("Destination is no longer the expected empty chat")
     }
 }
 
