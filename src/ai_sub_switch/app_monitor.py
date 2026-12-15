@@ -31,7 +31,7 @@ from .probe import (
 )
 from .queue import Queue
 from .runtime import runtime_paths
-from .setup import claude_targets, codex_target
+from .setup import claude_targets, codex_account_ready, codex_target
 from .standalone import tick_standalone
 
 
@@ -47,16 +47,16 @@ def conductor_busy(observer: Conductor) -> bool | None:
 def configured_codex(config):
     if not config.handoff:
         return None
+    if not codex_account_ready(config):
+        return None
     accounts = [
         item for item in config.accounts if item.enabled and item.provider == "codex"
     ]
     profiles = {
         adapter.codex_profile
         for adapter in config.adapters
-        if adapter.enabled and adapter.codex_profile is not None
+        if adapter.enabled and adapter.codex_profile
     }
-    if len(accounts) != 1 or accounts[0].organization_id or len(profiles) != 1:
-        return None
     try:
         return BoundCodexBackend(
             managed_binary("codex"),
@@ -127,7 +127,12 @@ def static_checks(config, backend) -> dict[str, Probe]:
         "switch": switch,
         "retry": retry,
         "handoff_codex": probe_handoff_codex(retry, codex_target(config)),
-        "handoff_claude": probe_handoff_claude(retry, claude_targets(config)),
+        "handoff_claude": probe_handoff_claude(
+            retry,
+            claude_targets(config),
+            codex_ready=codex_account_ready(config),
+            claude_ready=bool(claude),
+        ),
     }
 
 

@@ -37,22 +37,24 @@ def claude_targets(config: Config) -> set[str]:
     }
 
 
+def codex_account_ready(config: Config) -> bool:
+    """Exactly one personal enabled Codex account and one Codex profile."""
+    accounts = [a for a in config.accounts if a.provider == "codex" and a.enabled]
+    profiles = {
+        a.codex_profile for a in config.adapters if a.enabled and a.codex_profile
+    }
+    return len(accounts) == 1 and not accounts[0].organization_id and len(profiles) == 1
+
+
 def codex_fallback_status(config: Config) -> dict:
     accounts = [
         account
         for account in config.accounts
         if account.provider == "codex" and account.enabled
     ]
-    profiles = {
-        adapter.codex_profile
-        for adapter in config.adapters
-        if adapter.enabled and adapter.codex_profile
-    }
     configured = (
-        len(accounts) == 1
+        codex_account_ready(config)
         and "@" in accounts[0].backend_ref
-        and not accounts[0].organization_id
-        and len(profiles) == 1
         and any(
             rule.source_provider == "claude"
             and rule.destination_provider == "codex"

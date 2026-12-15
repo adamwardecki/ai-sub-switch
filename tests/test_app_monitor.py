@@ -124,3 +124,31 @@ def test_live_checks_turn_retry_off_without_a_trusted_helper():
     assert live["handoff_claude"].reason == "Handoff to Claude is not set up"
     live, running, trusted = live_checks(probes, None)
     assert running is None and live["retry"].ok
+
+
+def test_watched_files_include_the_catalog(monkeypatch, tmp_path):
+    from ai_sub_switch import app_monitor, catalog
+
+    monkeypatch.setattr(catalog, "CATALOG", tmp_path / "catalog.json")
+    assert tmp_path / "catalog.json" in app_monitor.watched_files()
+
+
+def test_live_checks_keep_a_failing_static_handoff_off():
+    from ai_sub_switch.app_monitor import live_checks
+    from ai_sub_switch.probe import Probe, ProbeSet
+
+    ok = Probe(True)
+    bad = Probe(False, "Handoff to Claude needs a Codex account")
+    probes = ProbeSet(
+        lambda: {
+            "detect": ok,
+            "switch": ok,
+            "retry": ok,
+            "handoff_codex": ok,
+            "handoff_claude": bad,
+        },
+        watched=lambda: (),
+    )
+    probes.refresh()
+    live, _, _ = live_checks(probes, None)
+    assert live["handoff_claude"] == bad and live["handoff_codex"].ok

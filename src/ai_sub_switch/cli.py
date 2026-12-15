@@ -21,7 +21,7 @@ from .probe import (
 )
 from .queue import Queue
 from .runtime import CONFIG_PATH, STATE_PATH, runtime_paths
-from .setup import claude_targets, codex_target
+from .setup import claude_targets, codex_account_ready, codex_target
 
 
 def parser() -> argparse.ArgumentParser:
@@ -111,7 +111,11 @@ def doctor_probes(config) -> dict:
             retry, codex_target(config) if config else None
         ),
         "handoff_claude": probe_handoff_claude(
-            retry, claude_targets(config) if config else set()
+            retry,
+            claude_targets(config) if config else set(),
+            codex_ready=bool(config) and codex_account_ready(config),
+            claude_ready=bool(config)
+            and any(a.provider == "claude" and a.enabled for a in config.accounts),
         ),
     }
 

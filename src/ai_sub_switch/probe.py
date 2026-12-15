@@ -221,6 +221,8 @@ def probe_handoff_claude(
     retry: Probe,
     targets: set[str],
     *,
+    codex_ready: bool,
+    claude_ready: bool,
     version: Callable[[], str] = lambda: managed_version("claude"),
     catalog: Path | None = None,
 ) -> Probe:
@@ -228,10 +230,14 @@ def probe_handoff_claude(
         return Probe(False, "Handoff to Claude needs Retry in Conductor")
     if not targets:
         return Probe(False, "Handoff to Claude is not set up")
+    if not codex_ready:
+        return Probe(False, "Handoff to Claude needs a Codex account")
+    if not claude_ready:
+        return Probe(False, "Handoff to Claude needs a Claude account")
     try:
         models = load_catalog("claude", version(), catalog=catalog)
         for target in sorted(targets):
             models.model(target)
     except (CatalogError, OSError, ValueError, RuntimeError) as exc:
-        return Probe(False, f"Handoff to Claude off: {exc}")
+        return Probe(False, str(exc))
     return Probe(True)

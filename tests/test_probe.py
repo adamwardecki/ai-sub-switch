@@ -130,32 +130,102 @@ def test_detect_reports_changed_user_messages(tmp_path):
     )
 
 
-def test_handoff_to_claude_needs_retry_a_catalog_config_and_known_targets():
+def _fixture():
     from pathlib import Path
 
+    return Path(__file__).parent / "fixtures/model-catalog-cache.json"
+
+
+def _claude(retry, targets, version="2.1.332", *, codex=True, claude=True):
     from ai_sub_switch.probe import probe_handoff_claude
 
-    fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
+    return probe_handoff_claude(
+        retry,
+        targets,
+        codex_ready=codex,
+        claude_ready=claude,
+        version=version if callable(version) else (lambda: version),
+        catalog=_fixture(),
+    )
+
+
+def test_handoff_to_claude_needs_retry_accounts_a_catalog_config_and_targets():
     ok = Probe(True)
-    args = {"catalog": fixture}
-    assert probe_handoff_claude(
-        Probe(False, "x"), {"opus-5-5-1m"}, version=lambda: "2.1.332", **args
-    ) == Probe(False, "Handoff to Claude needs Retry in Conductor")
-    assert probe_handoff_claude(ok, set(), version=lambda: "2.1.332", **args) == Probe(
-        False, "Handoff to Claude is not set up"
+    assert _claude(Probe(False, "x"), {"opus-5-5-1m"}) == Probe(
+        False, "Handoff to Claude needs Retry in Conductor"
     )
-    assert (
-        probe_handoff_claude(ok, {"opus-5-5-1m"}, version=lambda: "2.1.332", **args)
-        == ok
+    assert _claude(ok, set()) == Probe(False, "Handoff to Claude is not set up")
+    assert _claude(ok, {"opus-5-5-1m"}, codex=False) == Probe(
+        False, "Handoff to Claude needs a Codex account"
     )
-    assert not probe_handoff_claude(
-        ok, {"opus-4-8"}, version=lambda: "2.1.332", **args
-    ).ok
-    assert not probe_handoff_claude(
-        ok, {"opus-5-5-1m"}, version=lambda: "1.0.0", **args
-    ).ok
+    assert _claude(ok, {"opus-5-5-1m"}, claude=False) == Probe(
+        False, "Handoff to Claude needs a Claude account"
+    )
+    assert _claude(ok, {"opus-5-5-1m"}) == ok
+    assert not _claude(ok, {"opus-4-8"}).ok
+    assert not _claude(ok, {"opus-5-5-1m"}, "1.0.0").ok
 
     def loop():
         raise RuntimeError("Symlink loop")
 
-    assert not probe_handoff_claude(ok, {"opus-5-5-1m"}, version=loop, **args).ok
+    assert not _claude(ok, {"opus-5-5-1m"}, loop).ok
+
+
+def test_claude_probe_version_selects_the_catalog_config():
+    ok = Probe(True)
+    assert _claude(ok, {"opus-5-5-1m"}, "2.1.332").ok
+    assert not _claude(ok, {"opus-5-5-1m"}, "2.1.1000").ok
+    assert _claude(ok, {"future"}, "2.1.1000").ok
+
+
+def test_claude_probe_checks_every_target_including_wildcard_rows():
+    from pathlib import Path
+
+    from ai_sub_switch.domain import Config, ModelChoice, ModelMapping
+    from ai_sub_switch.setup import claude_targets
+
+    def rule(model):
+        return ModelMapping(
+            "codex", "*", "claude", None, ModelChoice("claude", model, "high")
+        )
+
+    config = Config(
+        (), (), (rule("opus-5-5-1m"), rule("opus-4-8")), Path("/db"), handoff=True
+    )
+    targets = claude_targets(config)
+    assert targets == {"opus-5-5-1m", "opus-4-8"}
+    ok = Probe(True)
+    assert not _claude(ok, targets).ok
+    assert _claude(ok, {"opus-5-5-1m", "sonnet-5-5-1m"}).ok
+
+
+def test_handoff_targets_are_empty_when_handoff_is_off():
+    from pathlib import Path
+
+    from ai_sub_switch.domain import Config, ModelChoice, ModelMapping
+    from ai_sub_switch.setup import claude_targets, codex_target
+
+    mappings = (
+        ModelMapping(
+            "codex", "*", "claude", None, ModelChoice("claude", "opus-5-5-1m", "high")
+        ),
+        ModelMapping(
+            "claude", "x", "codex", None, ModelChoice("codex", "gpt-5.5", "high")
+        ),
+    )
+    on = Config((), (), mappings, Path("/db"), handoff=True)
+    off = Config((), (), mappings, Path("/db"), handoff=False)
+    assert claude_targets(on) == {"opus-5-5-1m"} and codex_target(on) == "gpt-5.5"
+    assert claude_targets(off) == set() and codex_target(off) is None
+
+
+def test_real_doctor_probes_name_both_handoffs_with_or_without_config(tmp_path):
+
+    from ai_sub_switch import cli
+    from ai_sub_switch.domain import Config
+
+    assert {"handoff_codex", "handoff_claude"} <= set(cli.doctor_probes(None))
+    config = Config((), (), (), tmp_path / "missing.db")
+    probes = cli.doctor_probes(config)
+    assert {"handoff_codex", "handoff_claude"} <= set(probes)
+    assert not probes["handoff_claude"].ok
