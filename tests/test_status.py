@@ -114,3 +114,21 @@ def test_doctor_prints_probe_results(tmp_path, monkeypatch, capsys):
         ["--config", str(tmp_path / "c.toml"), "--state", str(tmp_path / "s"), "doctor"]
     )
     assert "Chat detection: off (changed)" in capsys.readouterr().out
+
+
+def test_doctor_names_both_handoff_directions(capsys, monkeypatch, tmp_path):
+    from ai_sub_switch import cli
+    from ai_sub_switch.probe import Probe
+
+    monkeypatch.setattr(
+        cli,
+        "doctor_probes",
+        lambda config: {
+            "handoff_codex": Probe(True),
+            "handoff_claude": Probe(False, "Handoff to Claude is not set up"),
+        },
+    )
+    cli.doctor(tmp_path / "missing.toml", tmp_path / "missing.db")
+    out = capsys.readouterr().out
+    assert "Handoff to Codex: on" in out
+    assert "Handoff to Claude: off (Handoff to Claude is not set up)" in out

@@ -248,7 +248,7 @@ class Queue:
         descriptions = {
             "unstarted": "The helper did not start creating a continuation",
             "creating": "Inspect Conductor for a draft created during interruption",
-            "prepared": "Inspect the prepared Codex draft. The helper did not authorize Send",
+            "prepared": "Inspect the prepared draft. The helper did not authorize Send",
         }
         if phase not in descriptions:
             return
@@ -370,12 +370,14 @@ class Queue:
                 ).rowcount
                 == 1
             )
-            if (
-                updated
-                and intent.candidate.action == "retry"
-                and receipt.destination_turn
-            ):
-                destination = replace(intent.key, turn_id=receipt.destination_turn)
+            if updated and receipt.destination_turn:
+                # Link the next turn to this chain: the same chat after a
+                # retry, or the new chat after a handoff.
+                destination = replace(
+                    intent.key,
+                    session_id=receipt.destination_session,
+                    turn_id=receipt.destination_turn,
+                )
                 self.db.execute(
                     "INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
                     (

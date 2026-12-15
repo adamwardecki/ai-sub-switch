@@ -81,7 +81,8 @@ starts an installed helper. Local Apple Development signing is supported; a publ
 release should use Developer ID signing and notarization. This local build is not
 notarized. Build the app for each supported architecture separately.
 
-The helper accepts only status, permission requests, and same-chat quota Retry.
+The helper accepts only status, permission requests, same-chat quota Retry and
+transcript handoff to a new chat of the other provider.
 It checks the source turn against Conductor's database, validates Conductor's
 signature and foreground state, and derives the Retry target itself. Its private
 socket allows same-user callers; it is not an authentication boundary between
@@ -147,10 +148,11 @@ chat, use `aisub run --session CHAT_UUID`. Add `--include-current` on the first
 observation with a fresh state file to include failures from the last eight hours.
 An established baseline is retained on subsequent runs.
 
-The native helper supports same-chat Claude Retry only. Configured model/provider
-handoffs are rejected before switching accounts; the old Python UI automation is
-not used as a fallback. `launch-agent --session CHAT_UUID` remains a diagnostic
-plist generator.
+The native helper clicks Retry in the same Claude chat after an account switch,
+and, with `handoff = true`, hands a blocked chat to a new chat of the other
+provider (Claude to Codex, or Codex to Claude) with the source transcript
+attached. There is no Python UI automation fallback. `launch-agent --session
+CHAT_UUID` remains a diagnostic plist generator.
 
 ## Verification
 

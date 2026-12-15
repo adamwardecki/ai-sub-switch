@@ -10,7 +10,12 @@ from ai_sub_switch.domain import Account, BlockedTurn, ModelChoice, RecoveryKey
 from ai_sub_switch.native_helper import NativeHandoff, decode_response
 from ai_sub_switch.probe import Probe
 
-PROBES = {"detect": Probe(True), "retry": Probe(True), "codex": Probe(True)}
+PROBES = {
+    "detect": Probe(True),
+    "retry": Probe(True),
+    "handoff_codex": Probe(True),
+    "handoff_claude": Probe(True),
+}
 
 NOW = datetime.now(UTC)
 WORKSPACE = "11111111-1111-4111-8111-111111111111"
@@ -112,7 +117,7 @@ def test_app_requires_saved_consent_and_an_explicit_codex_profile(
     config_path = tmp_path / "config.toml"
     config_path.write_text(f"""
 schema_version = 1
-handoff_consent = ["codex"]
+handoff = true
 order = ["codex"]
 
 [[adapters]]
@@ -129,14 +134,14 @@ backend_ref = "fixture@example.invalid"
     config = load_config(config_path)
     backend = app_monitor.configured_codex(config)
     assert backend is not None and backend.profile == profile.resolve()
-    assert (
-        app_monitor.configured_codex(replace(config, handoff_consent=frozenset()))
-        is None
-    )
+    assert app_monitor.configured_codex(replace(config, handoff=False)) is None
     without_profile = replace(
         config, adapters=(replace(config.adapters[0], codex_profile=None),)
     )
     assert app_monitor.configured_codex(without_profile) is None
+    # Quota reading needs the Codex backend whether or not handoff is on.
+    assert app_monitor.codex_backend(replace(config, handoff=False)) is not None
+    assert app_monitor.codex_backend(without_profile) is None
 
 
 def test_codex_probe_refuses_unsigned_executable_before_launch(tmp_path):
@@ -179,7 +184,86 @@ def test_reconcile_retains_created_draft_for_attention_without_restarting(tmp_pa
         assert adapter.reconcile(intent) is None
         assert not queue.has_uncertain()
         assert not queue.pending()
-        state, destination = queue.db.execute(
-            "SELECT state,prepared_destination FROM recovery"
+        state, destination, detail = queue.db.execute(
+            "SELECT state,prepared_destination,detail FROM recovery"
         ).fetchone()
         assert (state, destination) == ("attention", DESTINATION)
+        assert detail == "Inspect the prepared draft. The helper did not authorize Send"
+
+
+CLAUDE_TURN_SOURCE = BlockedTurn(
+    WORKSPACE,
+    SOURCE,
+    TURN,
+    "fail",
+    "codex",
+    ModelChoice("codex", "gpt-6.2-sol", "high"),
+    NOW,
+    None,
+)
+CLAUDE_TARGET = Candidate(
+    Account("c1", "Mine", "claude", "me@example.invalid", True),
+    ModelChoice("claude", "opus-5-5-1m", "high"),
+    Binding("claude", "c1", "claude:default", Path("/claude"), "default", NOW),
+    "continue_new_chat",
+)
+
+
+def recording_handoff():
+    sent = []
+
+    def request(**fields):
+        sent.append(fields)
+        return {"destination": DESTINATION}
+
+    return NativeHandoff(SimpleNamespace(client=SimpleNamespace(request=request))), sent
+
+
+def test_claude_destination_sends_harnesses_and_no_witness(tmp_path):
+    from ai_sub_switch.queue import Queue
+
+    with Queue(tmp_path / "q.db") as queue:
+        queue.add(CLAUDE_TURN_SOURCE)
+        intent = queue.create_intent(CLAUDE_TURN_SOURCE, CLAUDE_TARGET)
+    handoff, sent = recording_handoff()
+    prepared = handoff.prepare_continuation(CLAUDE_TURN_SOURCE, intent)
+    handoff.submit_continuation(CLAUDE_TURN_SOURCE, intent, prepared, None)
+    assert sent[0]["source_harness"] == "codex"
+    assert sent[0]["target_harness"] == "claude"
+    assert sent[1]["source_harness"] == "codex"
+    assert sent[1]["target_harness"] == "claude"
+    assert sent[1]["destination"] == DESTINATION
+    assert "witness" not in sent[1]
+
+
+def test_codex_destination_sends_harnesses_and_requires_a_witness():
+    handoff, sent = recording_handoff()
+    prepared = handoff.prepare_continuation(BLOCKED, INTENT)
+    assert sent[0]["source_harness"] == "claude"
+    assert sent[0]["target_harness"] == "codex"
+    with pytest.raises(ValueError, match="witness"):
+        handoff.submit_continuation(BLOCKED, INTENT, prepared, None)
+    assert len(sent) == 1
+
+
+def test_claude_destination_refuses_a_witness():
+    intent = replace(INTENT, candidate=CLAUDE_TARGET)
+    handoff, sent = recording_handoff()
+    prepared = handoff.prepare_continuation(CLAUDE_TURN_SOURCE, intent)
+    with pytest.raises(ValueError, match="witness"):
+        handoff.submit_continuation(CLAUDE_TURN_SOURCE, intent, prepared, {"x": 1})
+    assert len(sent) == 1
+
+
+def test_continuation_refuses_a_same_provider_target():
+    handoff, sent = recording_handoff()
+    intent = replace(INTENT, candidate=CLAUDE_TARGET)
+    with pytest.raises(ValueError, match="Invalid continuation"):
+        handoff.prepare_continuation(BLOCKED, intent)
+    gemini = replace(
+        INTENT,
+        candidate=replace(TARGET, model=ModelChoice("gemini", "g", "high")),
+    )
+    with pytest.raises(ValueError, match="Invalid continuation"):
+        handoff.prepare_continuation(BLOCKED, gemini)
+    assert not sent

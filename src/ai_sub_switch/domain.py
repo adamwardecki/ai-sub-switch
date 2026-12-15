@@ -81,5 +81,5 @@ class Config:
     order: tuple[str, ...]
     mappings: tuple[ModelMapping, ...]
     conductor_db: Path
-    handoff_consent: frozenset[str] = frozenset()
+    handoff: bool = False
     adapters: tuple[AdapterConfig, ...] = ()

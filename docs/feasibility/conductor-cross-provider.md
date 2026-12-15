@@ -182,12 +182,17 @@ provably unsubmitted drafts stay on hold for review and an unconfirmed
 Send remains unresolved.
 
 This is opt-in for the app-owned monitor. A schema 2 config needs saved
-`handoff_consent = ["codex"]`, one enabled Codex account with its expected
+`handoff = true`, one enabled Codex account with its expected
 subscription email as `backend_ref`, an absolute `codex_profile` on the
 Conductor adapter, and an explicit source-model mapping to
 `gpt-6.2-sol` at `high` effort. Keep the account in the existing fallback
 order. The current helper supports this model and effort on the
 verified Conductor 0.100.0 and managed Codex 0.169.0 route.
+
+*Historical:* the fixed `gpt-6.2-sol`/`high` target and the pinned Conductor
+and Codex versions above describe the November 2026 feasibility build. Since
+release 1.0 (Pieces 3 and 3b) target models and efforts come from Conductor's
+model catalog and probes replace version allow-lists.
 
 ## Live signed helper acceptance
 

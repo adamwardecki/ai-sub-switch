@@ -1,6 +1,6 @@
 schema_version = 1
 order = ["claude-a", "claude-b", "codex"]
-handoff_consent = ["codex"]
+handoff = true
 
 [[adapters]]
 id = "conductor"
@@ -32,4 +32,11 @@ source_model = "opus-5-5-1m"
 destination_provider = "codex"
 destination_account = "codex"
 target_model = "gpt-6.2-sol"
+effort = "high"
+
+[[mappings]]
+source_provider = "codex"
+source_model = "*"
+destination_provider = "claude"
+target_model = "opus-5-5-1m"
 effort = "high"
