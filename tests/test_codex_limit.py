@@ -89,3 +89,163 @@ def test_local_reset_uses_the_real_zone_across_dst(monkeypatch):
         time.tzset()
     assert winter.utcoffset().total_seconds() == 3600
     assert summer.utcoffset().total_seconds() == 7200
+
+
+def test_reset_accepts_capital_try_and_a_time_only_same_day():
+    zone = ZoneInfo("Europe/Warsaw")
+    failed = datetime(2026, 12, 4, 21, 8, tzinfo=UTC)  # 22:08 in Warsaw
+    capital = "Usage limit. Try again at Dec 5th, 2026 3:03 AM."
+    assert codex_reset(capital, zone) == datetime(2026, 12, 5, 3, 3, tzinfo=zone)
+    assert codex_reset("or try again at 11:30 PM.", zone, failed) == datetime(
+        2026, 12, 4, 23, 30, tzinfo=zone
+    )
+    assert (
+        codex_reset("try again at 11:30 PM.", zone) is None
+    )  # no date, no failure time
+
+
+def test_a_time_only_reset_before_the_failure_is_the_next_day():
+    zone = ZoneInfo("Europe/Warsaw")
+    failed = datetime(2026, 12, 4, 21, 8, tzinfo=UTC)  # 22:08 in Warsaw
+    assert codex_reset("try again at 3:03 AM.", zone, failed) == datetime(
+        2026, 12, 5, 3, 3, tzinfo=zone
+    )
+
+
+def test_a_non_string_message_has_no_reset():
+    assert codex_reset(None) is None
+    assert codex_reset({"x": 1}) is None
+
+
+def _chat(tmp_path, event, *, status="idle"):
+    path = make_db(tmp_path / "c.db")
+    add_chat(path, "cx", agent="codex", model="gpt-astra", status=status)
+    add_user_turn(path, "cx", "t1")
+    add_agent_event(
+        path, "cx", "t1", event, event_id="fail", received_at="2026-12-04T21:08:30.542Z"
+    )
+    return path
+
+
+def test_blocked_codex_turn_carries_its_reset_time(tmp_path):
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    turn = Conductor(blocked_codex(tmp_path)).blocked(
+        "cx", SINCE, {"codex": "codex"}, now=now
+    )
+    assert turn.resets_at.replace(tzinfo=None) == datetime(2026, 12, 5, 3, 3)
+
+
+def test_an_unparseable_reset_keeps_the_block(tmp_path):
+    event = {
+        "event": {
+            "type": "turn.failed",
+            "error": {
+                "message": "You’ve hit your usage limit.",
+                "codexErrorInfo": "usageLimitExceeded",
+            },
+        }
+    }
+    turn = Conductor(_chat(tmp_path, event)).blocked("cx", SINCE, {"codex": "codex"})
+    assert turn is not None and turn.resets_at is None
+
+
+def test_a_working_codex_chat_is_not_blocked_and_does_not_make_the_login_busy(tmp_path):
+    path = _chat(tmp_path, LIMIT, status="working")
+    observer = Conductor(path)
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    assert observer.blocked("cx", SINCE, {"codex": "codex"}, now=now) is None
+    assert observer.busy() is False
+
+
+def test_a_newer_user_turn_after_the_failure_is_not_blocked(tmp_path):
+    path = blocked_codex(tmp_path)
+    add_user_turn(path, "cx", "t2")
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    assert Conductor(path).blocked("cx", SINCE, {"codex": "codex"}, now=now) is None
+
+
+class _Backend:
+    scope = "scope"
+
+    def __init__(self, active):
+        self._active = active
+
+    def active(self, scope):
+        return self._active
+
+
+class _Queue:
+    def __init__(self, **values):
+        self.values = values
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+
+def _adapter(path, *, active, codex=True, account_since=None):
+    from types import SimpleNamespace
+
+    from ai_sub_switch.adapters.conductor_retry import ConductorRetryAdapter
+
+    queue = _Queue(active=active or "", account_since=account_since)
+    bound = SimpleNamespace(account=SimpleNamespace(id="codex")) if codex else None
+    return ConductorRetryAdapter(
+        "host", path, None, _Backend(active), queue, {}, codex=bound
+    )
+
+
+def _mixed(tmp_path, name="m.db"):
+    from conductor_db import CLAUDE_LIMIT
+
+    path = make_db(tmp_path / name)
+    add_chat(path, "cl")
+    add_user_turn(path, "cl", "c1")
+    for number, event in enumerate(CLAUDE_LIMIT):
+        add_agent_event(
+            path,
+            "cl",
+            "c1",
+            event,
+            event_id=f"cl{number}",
+            received_at="2026-12-15T10:00:05Z",
+        )
+    event = {
+        "event": {
+            "type": "turn.failed",
+            "error": {
+                "message": "You’ve hit your usage limit.",
+                "codexErrorInfo": "usageLimitExceeded",
+            },
+        }
+    }
+    add_chat(path, "cx", agent="codex")
+    add_user_turn(path, "cx", "x1")
+    add_agent_event(
+        path, "cx", "x1", event, event_id="cxfail", received_at="2026-12-15T10:00:05Z"
+    )
+    return path
+
+
+def test_observe_without_a_claude_login_returns_only_the_codex_turn(tmp_path):
+    turns = _adapter(_mixed(tmp_path), active=None).observe(SINCE)
+    assert [turn.session_id for turn in turns] == ["cx"]
+    assert turns[0].host_instance == "host"
+
+
+def test_observe_drops_a_claude_turn_older_than_the_account_switch(tmp_path):
+    adapter = _adapter(
+        _mixed(tmp_path), active="c1", account_since="2026-12-15T11:00:00+00:00"
+    )
+    assert [turn.session_id for turn in adapter.observe(SINCE)] == ["cx"]
+    fresh = _adapter(
+        _mixed(tmp_path, "f.db"), active="c1", account_since="2026-12-15T09:00:00+00:00"
+    )
+    assert sorted(turn.session_id for turn in fresh.observe(SINCE)) == ["cl", "cx"]
+
+
+def test_observe_excludes_codex_chats_without_a_codex_backend(tmp_path):
+    adapter = _adapter(_mixed(tmp_path), active="c1", codex=False)
+    assert [turn.session_id for turn in adapter.observe(SINCE)] == ["cl"]

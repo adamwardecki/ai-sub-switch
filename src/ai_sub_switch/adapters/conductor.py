@@ -5,7 +5,7 @@ import plistlib
 import re
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..contracts import Receipt, RecoveryIntent
@@ -27,7 +27,8 @@ def continuation_prompt(intent_id: str) -> str:
 
 
 RESET = re.compile(
-    r"try again at ([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) (\d{1,2}):(\d{2}) (AM|PM)"
+    r"(?i)try again at (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?"
+    r"(\d{1,2}):(\d{2}) (AM|PM)"
 )
 MONTHS = (
     "Jan",
@@ -45,24 +46,40 @@ MONTHS = (
 )
 
 
-def codex_reset(message: str, zone=None) -> datetime | None:
+def codex_reset(message, zone=None, failed_at=None) -> datetime | None:
     """The reset time Codex prints, in the Mac's local time unless `zone` is given.
 
     Without a zone the naive time is interpreted by the system, which applies
-    the right DST offset for that date (a fixed offset would not).
+    the right DST offset for that date (a fixed offset would not). A reset that
+    prints only a time is on the local date of `failed_at` (the failure event),
+    or the next day when that time is not after the failure.
     """
-    match = RESET.search(message or "")
-    if match is None or match[1] not in MONTHS:
+    match = RESET.search(message) if isinstance(message, str) else None
+    if match is None:
         return None
-    hour = int(match[4]) % 12 + (12 if match[6] == "PM" else 0)
+    hour = int(match[4]) % 12 + (12 if match[6].upper() == "PM" else 0)
     try:
-        naive = datetime(
-            int(match[3]),
-            MONTHS.index(match[1]) + 1,
-            int(match[2]),
-            hour,
-            int(match[5]),
-        )
+        if match[1] is not None:
+            month = match[1].capitalize()
+            if month not in MONTHS:
+                return None
+            naive = datetime(
+                int(match[3]),
+                MONTHS.index(month) + 1,
+                int(match[2]),
+                hour,
+                int(match[5]),
+            )
+        else:
+            if failed_at is None:
+                return None
+            failed = failed_at.astimezone(zone) if zone else failed_at.astimezone()
+            wall = failed.replace(tzinfo=None)
+            naive = wall.replace(
+                hour=hour, minute=int(match[5]), second=0, microsecond=0
+            )
+            if naive <= wall:
+                naive += timedelta(days=1)
     except ValueError:
         return None
     return naive.replace(tzinfo=zone) if zone is not None else naive.astimezone()
@@ -170,7 +187,7 @@ class Conductor:
             return bool(
                 db.execute("""
                 SELECT 1 FROM sessions s JOIN workspaces w ON w.local_id=s.workspace_id
-                WHERE s.agent_type IN ('claude','codex') AND w.state='ready' AND
+                WHERE s.agent_type='claude' AND w.state='ready' AND
                 COALESCE(s.is_hidden,0)=0 AND s.status IN ('working','waiting') LIMIT 1
             """).fetchone()
             )
@@ -212,14 +229,21 @@ class Conductor:
                 selected.append((item, body["rawPayload"]))
         payloads = [value for _, value in selected]
         if row["agent_type"] == "codex":
-            if not codex_limit(payloads):
-                return None
-            item, error = next(
-                (item, _codex_failure(value))
-                for item, value in reversed(selected)
-                if _codex_failure(value) is not None
+            found = next(
+                (
+                    (item, error)
+                    for item, value in reversed(selected)
+                    if (error := _codex_failure(value)) is not None
+                ),
+                None,
             )
-            reset = codex_reset(error.get("message", ""))
+            if found is None:
+                return None
+            item, error = found
+            failed_at = datetime.fromisoformat(item["received_at"])
+            if failed_at.tzinfo is None:
+                failed_at = failed_at.replace(tzinfo=UTC)
+            reset = codex_reset(error.get("message"), failed_at=failed_at)
             if reset is not None and reset <= (now or datetime.now(UTC)):
                 return None  # Codex has capacity again; the user retries in place.
             effort = row["codex_thinking_level"]

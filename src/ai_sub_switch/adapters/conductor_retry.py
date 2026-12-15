@@ -170,7 +170,10 @@ class ConductorRetryAdapter:
     def _source(self, intent):
         key = intent.key
         turn = self.observer.blocked(
-            key.session_id, BEGINNING, {"claude": None, "codex": None}
+            key.session_id,
+            BEGINNING,
+            {"claude": None, "codex": None},
+            now=BEGINNING,
         )
         if turn is None or (turn.workspace_id, turn.turn_id) != (
             key.workspace_id,
