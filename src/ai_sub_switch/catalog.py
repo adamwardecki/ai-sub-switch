@@ -71,30 +71,38 @@ def _text(row: dict, key: str) -> str:
 
 
 def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def _minimum(config: dict) -> tuple[int, ...]:
     try:
-        return tuple(int(part) for part in text.split("."))
+        return _version(_text(config, "minHarnessVersion"))
     except ValueError as exc:
         raise CatalogError("Conductor's model catalog has an invalid version") from exc
 
 
-def _config(harness: dict, version: str | None) -> dict:
+def _config(name: str, harness: object, version: str | None) -> dict:
+    if not isinstance(harness, dict):
+        raise CatalogError(f"Conductor's model catalog has no {name} models")
     configs = harness.get("configs")
     if not isinstance(configs, list) or not configs:
         raise CatalogError("Conductor's model catalog has no configs")
+    if not all(isinstance(config, dict) for config in configs):
+        raise CatalogError("Conductor's model catalog has an invalid config")
     if len(configs) == 1:
-        return configs[0]
+        return configs[0]  # A single config is used whatever the version.
     if version is None:
-        raise CatalogError("The installed harness version is unknown")
-    current = _version(version)
-    usable = [
-        config
-        for config in configs
-        if isinstance(config, dict)
-        and _version(_text(config, "minHarnessVersion")) <= current
-    ]
+        raise CatalogError(f"The installed {name} version is unknown")
+    try:
+        current = _version(version)
+    except ValueError as exc:
+        raise CatalogError(
+            f"The installed {name} version {version!r} is not understood"
+        ) from exc
+    usable = [config for config in configs if _minimum(config) <= current]
     if not usable:
         raise CatalogError("No model catalog config applies to the installed harness")
-    return max(usable, key=lambda config: _version(config["minHarnessVersion"]))
+    return max(usable, key=_minimum)
 
 
 def load_catalog(
@@ -107,7 +115,7 @@ def load_catalog(
         raise CatalogError("Conductor's model catalog was not found") from exc
     try:
         entry = _decode(outer.get("catalog"))["catalog"]["harnesses"][harness]
-        config = _config(entry, version)
+        config = _config(harness, entry, version)
         rows = config["models"]
         labels = entry.get("effortLevelLabels") or {}
     except (KeyError, IndexError, TypeError) as exc:
@@ -120,7 +128,9 @@ def load_catalog(
     for row in rows:
         if not isinstance(row, dict):
             raise CatalogError("Conductor's model catalog has an invalid model")
-        if row.get("status") == "picker" and not row.get("effortLevels"):
+        if row.get("status") != "picker":
+            continue  # Only picker rows are ever offered.
+        if row.get("effortLevels") == [] and "defaultEffortLevel" not in row:
             continue  # No effort to verify in Conductor; never a handoff target.
         levels = row.get("effortLevels")
         if not isinstance(levels, list) or not all(isinstance(x, str) for x in levels):
