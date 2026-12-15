@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 from conductor_db import add_agent_event, add_chat, add_user_turn, make_db
 
-from ai_sub_switch.adapters.conductor import Conductor, codex_limit, codex_reset
+from ai_sub_switch.adapters.conductor import Conductor, _codex_failure, codex_reset
 
 SINCE = datetime(2026, 1, 1, tzinfo=UTC)
 MESSAGE = (
@@ -27,10 +27,10 @@ def test_reset_time_is_parsed_in_local_time():
 
 
 def test_only_a_top_level_usage_limit_failure_counts():
-    assert codex_limit([LIMIT]) is True
+    assert _codex_failure(LIMIT) == LIMIT["event"]["error"]
     other = {"event": {"type": "turn.failed", "error": {"codexErrorInfo": "other"}}}
-    assert codex_limit([other]) is False
-    assert codex_limit([{"event": {"type": "item.completed"}}]) is False
+    assert _codex_failure(other) is None
+    assert _codex_failure({"event": {"type": "item.completed"}}) is None
 
 
 def blocked_codex(tmp_path):

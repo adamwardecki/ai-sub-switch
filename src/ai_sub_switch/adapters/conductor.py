@@ -118,10 +118,6 @@ def _codex_block(selected):
     return None
 
 
-def codex_limit(events) -> bool:
-    return any(_codex_failure(event) is not None for event in events)
-
-
 def quota_failure(events):
     rejection = None
     terminal = False
