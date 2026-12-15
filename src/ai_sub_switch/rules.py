@@ -118,7 +118,11 @@ def eligible_candidates(
     retry_possible = host.capabilities(turn).same_chat_retry
     for account_id in dict.fromkeys((source.id, *config.order)):
         account = accounts.get(account_id)
-        if account is None or (account.id == source.id and not retry_possible):
+        if account is None or (
+            account.id == source.id
+            and source.provider != "claude"
+            and not retry_possible
+        ):
             continue
         try:
             result, reason = _candidate(
@@ -131,11 +135,19 @@ def eligible_candidates(
         elif rejections is not None:
             rejections[account_id] = reason
     if source.provider != "claude":
-        # No same-chat retry for this source: prefer a destination whose login is
-        # already active, so no shared login has to switch.
+        # A cross-provider (Codex) source cannot retry in place: prefer a
+        # destination whose login is already active, so no shared login has to
+        # switch. An unreadable login counts as needing a switch.
+        seen: dict[tuple[str, str], str | None] = {}
+
         def switch_needed(candidate):
-            backend = providers[candidate.account.provider]
-            return backend.active(candidate.binding.scope_id) != candidate.account.id
+            key = (candidate.account.provider, candidate.binding.scope_id)
+            if key not in seen:
+                try:
+                    seen[key] = providers[key[0]].active(key[1])
+                except (OSError, ValueError, RuntimeError, SubprocessError):
+                    seen[key] = None
+            return seen[key] != candidate.account.id
 
         eligible.sort(key=switch_needed)
     return tuple(eligible)
