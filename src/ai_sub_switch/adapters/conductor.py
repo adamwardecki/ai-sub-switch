@@ -182,6 +182,26 @@ class Conductor:
             return None
         return Path(row[0]).resolve(strict=True)
 
+    def claude_draft(self, workspace: str, session: str, model: ModelChoice) -> bool:
+        """An empty, local Claude draft on the mapped model and effort. No
+        claude process runs for it yet; Claude starts on the first Send."""
+        if model.provider != "claude":
+            return False
+        with self._connect() as db:
+            row = db.execute(
+                """
+                SELECT 1 FROM sessions s JOIN workspaces w ON w.local_id=s.workspace_id
+                WHERE s.id=? AND s.workspace_id=? AND s.agent_type='claude'
+                    AND s.model=? AND s.claude_effort_level IS ?
+                    AND s.status='idle' AND COALESCE(s.is_hidden,0)=0 AND s.closed_at IS NULL
+                    AND w.state='ready' AND COALESCE(w.hosting_server_url,'') IN ('','/')
+                    AND NOT EXISTS (SELECT 1 FROM session_events e
+                                    WHERE e.session_id=s.id AND e.event_type='userMessage')
+                """,
+                (session, workspace, model.model, model.effort),
+            ).fetchone()
+        return row is not None
+
     def busy(self):
         with self._connect() as db:
             return bool(

@@ -11,7 +11,12 @@ from ai_sub_switch.domain import Account, BlockedTurn, ModelChoice
 from ai_sub_switch.probe import Probe
 from ai_sub_switch.queue import Queue
 
-PROBES = {"detect": Probe(True), "retry": Probe(True), "codex": Probe(True)}
+PROBES = {
+    "detect": Probe(True),
+    "retry": Probe(True),
+    "handoff_codex": Probe(True),
+    "handoff_claude": Probe(True),
+}
 
 WORKSPACE = "11111111-1111-4111-8111-111111111111"
 SOURCE = "22222222-2222-4222-8222-222222222222"

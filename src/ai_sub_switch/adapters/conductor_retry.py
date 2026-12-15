@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..backends.claude import DefaultClaudeBackend
 from ..backends.codex import BoundCodexBackend
-from ..catalog import CatalogError, load_catalog
+from ..catalog import load_catalog
 from ..contracts import (
     Capabilities,
     HostStatus,
@@ -25,9 +25,11 @@ from ..native_helper import NativeDesktop, NativeHandoff
 from ..queue import Queue
 from .conductor import Conductor
 from .conductor_codex import verify_draft
-from .managed import DATA, verify_managed
+from .managed import DATA, managed_version, verify_managed
 
 BEGINNING = datetime.min.replace(tzinfo=UTC)
+# A blocked chat continues in a new chat of the other provider.
+HANDOFF_TARGET = {"claude": "codex", "codex": "claude"}
 
 
 def verify_default_claude_login(account) -> None:
@@ -116,29 +118,50 @@ class ConductorRetryAdapter:
         return None
 
     def capabilities(self, turn):
-        claude = turn.source.provider == "claude"
-        return Capabilities(
-            same_chat_retry=claude and self.probes["retry"].ok,
-            transcript_handoff=(
-                claude
-                and self.probes["codex"].ok
-                and self.codex is not None
-                and self.observer.path == (DATA / "conductor.db").resolve()
-                and self.desktop.status().get("continuation_protocol") == 2
-            ),
+        source = turn.source.provider
+        destination = HANDOFF_TARGET.get(source)
+        probe = self.probes.get(f"handoff_{destination}") if destination else None
+        handoff = (
+            probe is not None
+            and probe.ok
+            and (destination != "codex" or self.codex is not None)
+            and self.observer.path == (DATA / "conductor.db").resolve()
+            and self.desktop.status().get("continuation_protocol") == 2
         )
+        return Capabilities(
+            same_chat_retry=source == "claude" and self.probes["retry"].ok,
+            transcript_handoff=handoff,
+        )
+
+    def _catalog(self, provider):
+        if provider == "claude":
+            return load_catalog("claude", managed_version("claude"))
+        return load_catalog("codex")
 
     def supports(self, turn, candidate):
         if candidate.action == "retry":
             return candidate.model == turn.source
-        if candidate.model.provider != "codex":
+        provider = candidate.model.provider
+        if HANDOFF_TARGET.get(turn.source.provider) != provider:
             return False
         try:
-            model = load_catalog("codex").model(candidate.model.model)
-        except CatalogError:
-            return False
+            model = self._catalog(provider).model(candidate.model.model)
+        except (OSError, ValueError, RuntimeError):
+            return False  # CatalogError is a ValueError.
         # The helper cannot change effort in Conductor; it must be the default.
         return candidate.model.effort == model.default_effort
+
+    def default_claude(self, workspace, destination, candidate) -> None:
+        """Claude starts on the first Send with the shared login active then,
+        so check the draft and that login immediately before Send."""
+        account = candidate.account
+        if (
+            not self.observer.claude_draft(workspace, destination, candidate.model)
+            or self.backend.active(self.backend.scope) != account.id
+            or not verify_binding(candidate.binding, self.backend.binding(account))
+        ):
+            raise RuntimeError("Could not verify the destination subscription")
+        verify_default_claude_login(account)
 
     def busy(self, scope_id):
         return self.observer.busy() if scope_id == self.backend.scope else False
@@ -215,20 +238,30 @@ class ConductorRetryAdapter:
                 or destination != intent.destination_session
             ):
                 raise RuntimeError("Missing durable continuation destination")
-            observed = verify_draft(
-                self.observer,
-                intent.key.workspace_id,
-                destination,
-                intent.candidate.account,
-                binding.executable,
-                Path(binding.profile),
-            )
-            if observed is None or not verify_binding(binding, observed.binding):
-                raise RuntimeError("Could not verify the destination subscription")
+            provider = intent.candidate.model.provider
+            witness = None
+            if provider == "codex":
+                observed = verify_draft(
+                    self.observer,
+                    intent.key.workspace_id,
+                    destination,
+                    intent.candidate.account,
+                    binding.executable,
+                    Path(binding.profile),
+                )
+                if observed is None or not verify_binding(binding, observed.binding):
+                    raise RuntimeError("Could not verify the destination subscription")
+                witness = observed.witness()
+            elif provider == "claude":
+                self.default_claude(
+                    intent.key.workspace_id, destination, intent.candidate
+                )
+            else:
+                raise RuntimeError("Unsupported continuation destination")
             if self.queue.get("paused") == "1":
                 raise HostWaiting("Recovery paused after preparing the draft")
             self.handoff.submit_continuation(
-                self._source(intent), intent, prepared, observed.witness()
+                self._source(intent), intent, prepared, witness
             )
             return
         if (

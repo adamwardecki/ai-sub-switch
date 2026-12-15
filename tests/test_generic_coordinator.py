@@ -17,7 +17,12 @@ from test_capability_selection import (
 from ai_sub_switch.contracts import Capabilities, PreparedAction, Receipt
 from ai_sub_switch.probe import Probe
 
-PROBES = {"detect": Probe(True), "retry": Probe(True), "codex": Probe(True)}
+PROBES = {
+    "detect": Probe(True),
+    "retry": Probe(True),
+    "handoff_codex": Probe(True),
+    "handoff_claude": Probe(True),
+}
 
 
 class ObservingHost(Host):

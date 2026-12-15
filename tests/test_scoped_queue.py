@@ -138,3 +138,40 @@ def test_recheck_never_moves_a_recorded_submission(tmp_path):
         assert queue.record_submission(intent, NOW)
         assert queue.recheck(TURN.session_id) == 0
         assert queue.rows()[0]["state"] == "submitting"
+
+
+def test_a_handoff_receipt_links_the_new_chat_to_the_chain(tmp_path):
+    from ai_sub_switch.domain import Account, ModelChoice
+    from ai_sub_switch.queue import Queue, recovery_key
+
+    codex = Account("codex", "Codex", "codex", "fixture@example.invalid", True)
+    model = ModelChoice("codex", "gpt-6.2-sol", "high")
+    candidate = Candidate(
+        codex,
+        model,
+        Binding("codex", "codex", "scope", Path("/codex"), "/profile", NOW),
+        "continue_new_chat",
+    )
+    with Queue(tmp_path / "q.db") as queue:
+        queue.add(TURN)
+        intent = queue.create_intent(TURN, candidate)
+        assert queue.record_submission(intent, TURN.observed_at, "dest-session")
+        receipt = Receipt(
+            intent.id,
+            "dest-session",
+            TURN.workspace_id,
+            TURN.turn_id,
+            "t.md",
+            model,
+            "ev",
+            destination_turn="dest-turn",
+        )
+        assert queue.reconcile_receipt(
+            replace(intent, destination_session="dest-session"), receipt
+        )
+        follow = replace(
+            TURN, session_id="dest-session", turn_id="dest-turn", source=model
+        )
+        queue.add(follow)
+        (stored,) = [t for t in queue.pending() if t.session_id == "dest-session"]
+        assert stored.origin_key == recovery_key(TURN)

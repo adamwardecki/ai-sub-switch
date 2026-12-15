@@ -95,7 +95,8 @@ def test_adapter_reports_detect_probe_and_gates_retry_on_it(tmp_path):
     status = adapter.detect()
     assert status.compatible is False and status.reason == "changed"
     turn = SimpleNamespace(source=SimpleNamespace(provider="claude"))
-    probes["codex"] = Probe(False, "off")
+    probes["handoff_codex"] = Probe(False, "off")
+    probes["handoff_claude"] = Probe(False, "off")
     assert adapter.capabilities(turn).same_chat_retry is True
     probes["retry"] = Probe(False, "Retry off")
     assert adapter.capabilities(turn).same_chat_retry is False

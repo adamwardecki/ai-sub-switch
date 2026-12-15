@@ -185,7 +185,8 @@ class NativeHandoff:
         if (
             (turn.workspace_id, turn.session_id, turn.turn_id)
             != (key.workspace_id, key.session_id, key.turn_id)
-            or model.provider != "codex"
+            or model.provider not in {"claude", "codex"}
+            or model.provider == turn.source.provider
             or intent.candidate.action != "continue_new_chat"
         ):
             raise ValueError("Invalid continuation request")
@@ -211,6 +212,8 @@ class NativeHandoff:
             model=turn.source.model,
             effort=turn.source.effort,
             source_event=turn.event_id,
+            source_harness=turn.source.provider,
+            target_harness=model.provider,
             intent=intent.id,
             binding=reference,
             target_model=model.model,
@@ -230,13 +233,16 @@ class NativeHandoff:
         return PreparedAction(intent.id, destination)
 
     def submit_continuation(self, turn, intent, prepared, witness):
-        self._continuation(
-            "send",
-            turn,
-            intent,
-            destination=prepared.destination_session,
-            witness=witness,
-        )
+        fields = {"destination": prepared.destination_session}
+        # Only a Codex destination has a bound profile to witness; Claude runs
+        # on the shared login, which the adapter checks right before Send.
+        if intent.candidate.model.provider == "codex":
+            if witness is None:
+                raise ValueError("A Codex continuation needs a witness")
+            fields["witness"] = witness
+        elif witness is not None:
+            raise ValueError("A Claude continuation takes no witness")
+        self._continuation("send", turn, intent, **fields)
 
     def continuation_state(self, intent):
         key = intent.key
