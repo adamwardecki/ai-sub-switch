@@ -72,7 +72,11 @@ def _latest_user_turn(db, session_id, *, sent_only):
         if row["state"] == "sent":
             turn = row["turn_id"]
             return turn if isinstance(turn, str) and turn else None
-        if row["state"] is None or not sent_only:
+        if row["state"] is None:
+            if sent_only:
+                continue
+            return None
+        if not sent_only:
             return None
     return None
 

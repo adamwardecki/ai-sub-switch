@@ -53,7 +53,7 @@ def test_an_unreadable_newest_user_message_hides_the_block(tmp_path):
         )
     observer = Conductor(path)
     assert observer.blocked("s1", SINCE, {"claude": "acct"}) is None
-    assert observer.latest_turn("s1") == ("ws", None)
+    assert observer.latest_turn("s1") == ("ws", "t1")
 
 
 def test_a_chat_of_another_agent_type_is_not_blocked(tmp_path):
