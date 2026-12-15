@@ -87,7 +87,7 @@ public final class Database {
     public func execute(_ sql: String, _ bindings: [String] = []) throws { _ = try rows(sql, bindings) }
 }
 
-public func validateSource(_ request: Request, harness: String = "claude", db: Database) throws {
+public func validateSource(_ request: Request, harness: String, db: Database) throws {
     guard ["claude", "codex"].contains(harness) else { throw HelperError.refused("Unsupported source harness") }
     // One of two fixed column names, never request text.
     let effort = harness == "codex" ? "codex_thinking_level" : "claude_effort_level"
@@ -111,7 +111,8 @@ public func validateSource(_ request: Request, harness: String = "claude", db: D
     else { throw HelperError.refused("Source turn changed or was cancelled") }
     let events = try db.rows("""
         SELECT content FROM session_events WHERE session_id=? AND event_type='agent'
-        AND reverted_at IS NULL AND json_valid(content) AND json_extract(content,'$.turnId')=?
+        AND reverted_at IS NULL AND json_valid(content)
+        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.turnId') END=?
         ORDER BY session_index
         """, [request.session, request.turn])
     if harness == "codex" {

@@ -79,6 +79,11 @@ final class CoreTests: XCTestCase {
         try db.execute("INSERT INTO session_events VALUES(?,'userMessage',NULL,?,?,?)",
                        [session, String(decoding: data, as: UTF8.self), String(index), "user-\(index)"])
     }
+    /// An agent row whose content is not JSON; it must be ignored, not break the query.
+    func malformedAgentEvent(_ db: Database, index: Int) throws {
+        try db.execute("INSERT INTO session_events VALUES(?,'agent',NULL,'{not json',?,?)",
+                       [session, String(index), "bad-\(index)"])
+    }
     func agentEvent(_ db: Database, _ raw: [String: Any], index: Int) throws {
         let data = try JSONSerialization.data(withJSONObject: ["turnId": turn, "rawPayload": raw])
         try db.execute("INSERT INTO session_events VALUES(?,'agent',NULL,?,?,?)",
@@ -86,10 +91,10 @@ final class CoreTests: XCTestCase {
     }
     func testSourceValidationRejectsStaleOrCancelledTurns() throws {
         let db = try sourceDatabase(harness: "claude", model: "sonnet")
+        try malformedAgentEvent(db, index: 1)
         try agentEvent(db, ["type":"rate_limit_event","rate_limit_info":["status":"rejected","rateLimitType":"five_hour","resetsAt":1795700000]], index: 1)
         try agentEvent(db, ["type":"assistant","error":"rate_limit","api_error_status":429], index: 2)
         try validateSource(try request(), harness: "claude", db: db)
-        try validateSource(try request(), db: db)
         XCTAssertThrowsError(try validateSource(try request(["model":"opus"]), harness: "claude", db: db))
         XCTAssertThrowsError(try validateSource(try request(["effort":"low"]), harness: "claude", db: db))
         XCTAssertThrowsError(try validateSource(try request(), harness: "codex", db: db))
@@ -116,6 +121,7 @@ final class CoreTests: XCTestCase {
     }
     func testCodexSourceNeedsTheUsageLimitEvent() throws {
         let db = try sourceDatabase(harness: "codex", model: "gpt-6.2-sol")
+        try malformedAgentEvent(db, index: 1)
         try agentEvent(db, ["event": ["type": "turn.failed", "error": [
             "message": "You've hit your usage limit. try again at Dec 5th, 2026 3:03 AM.",
             "codexErrorInfo": "usageLimitExceeded"]]], index: 1)
@@ -124,11 +130,11 @@ final class CoreTests: XCTestCase {
         XCTAssertThrowsError(try validateSource(codex, harness: "claude", db: db))
         // The Codex chat's effort is codex_thinking_level, not claude_effort_level.
         XCTAssertThrowsError(try validateSource(try request(["model": "gpt-6.2-sol", "effort": "low"]), harness: "codex", db: db))
-        try db.execute("UPDATE session_events SET content=json_set(content,'$.rawPayload.event.error.codexErrorInfo','other') WHERE event_type='agent'")
+        try db.execute("UPDATE session_events SET content=json_set(content,'$.rawPayload.event.error.codexErrorInfo','other') WHERE event_id='agent-1'")
         XCTAssertThrowsError(try validateSource(codex, harness: "codex", db: db))
-        try db.execute("UPDATE session_events SET content=json_set(content,'$.rawPayload.event.error.codexErrorInfo','usageLimitExceeded','$.rawPayload.event.type','turn.completed') WHERE event_type='agent'")
+        try db.execute("UPDATE session_events SET content=json_set(content,'$.rawPayload.event.error.codexErrorInfo','usageLimitExceeded','$.rawPayload.event.type','turn.completed') WHERE event_id='agent-1'")
         XCTAssertThrowsError(try validateSource(codex, harness: "codex", db: db))
-        try db.execute("UPDATE session_events SET content=json_set(content,'$.rawPayload.event.type','turn.failed','$.turnId',?) WHERE event_type='agent'",
+        try db.execute("UPDATE session_events SET content=json_set(content,'$.rawPayload.event.type','turn.failed','$.turnId',?) WHERE event_id='agent-1'",
                        [UUID().uuidString.lowercased()])
         XCTAssertThrowsError(try validateSource(codex, harness: "codex", db: db))
     }

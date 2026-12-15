@@ -110,15 +110,17 @@ private func database() throws -> Database {
 private func verifySource(_ request: ContinuationRequest) throws -> String {
     let db = try database()
     try db.execute("BEGIN")
-    try validateSource(request.source, db: db)
+    try validateSource(request.source, harness: "claude", db: db)
+    // SQLite may evaluate json_extract before json_valid, so each one is guarded.
     let latest = try db.rows("""
         SELECT event_id FROM session_events WHERE session_id=? AND event_type='agent'
-        AND reverted_at IS NULL AND json_valid(content) AND json_extract(content,'$.turnId')=?
-        AND json_extract(content,'$.rawPayload.type')='assistant'
-        AND json_extract(content,'$.rawPayload.error')='rate_limit'
-        AND json_extract(content,'$.rawPayload.api_error_status')=429
-        AND json_extract(content,'$.rawPayload.parent_tool_use_id') IS NULL
-        AND json_extract(content,'$.rawPayload.agent_id') IS NULL
+        AND reverted_at IS NULL AND json_valid(content)
+        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.turnId') END=?
+        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.type') END='assistant'
+        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.error') END='rate_limit'
+        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.api_error_status') END=429
+        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.parent_tool_use_id') END IS NULL
+        AND CASE WHEN json_valid(content) THEN json_extract(content,'$.rawPayload.agent_id') END IS NULL
         ORDER BY session_index DESC LIMIT 1
         """, [request.source.session, request.source.turn])
     guard latest.first?["event_id"] == request.event else { throw HelperError.refused("Quota failure changed") }
