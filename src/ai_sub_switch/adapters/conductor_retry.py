@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..backends.claude import DefaultClaudeBackend
 from ..backends.codex import BoundCodexBackend
-from ..catalog import CatalogError, load_codex_catalog
+from ..catalog import CatalogError, load_catalog
 from ..contracts import (
     Capabilities,
     HostStatus,
@@ -128,7 +128,7 @@ class ConductorRetryAdapter:
         if candidate.model.provider != "codex":
             return False
         try:
-            model = load_codex_catalog().model(candidate.model.model)
+            model = load_catalog("codex").model(candidate.model.model)
         except CatalogError:
             return False
         # The helper cannot change effort in Conductor; it must be the default.

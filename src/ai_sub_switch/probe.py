@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .adapters.managed import APP, DATA, verify_managed, verify_signature
-from .catalog import CatalogError, load_codex_catalog
+from .catalog import CatalogError, load_catalog
 
 COLUMNS = {
     "sessions": {
@@ -205,7 +205,7 @@ def probe_codex(
     except (OSError, ValueError):
         return Probe(False, "Conductor's composer drafts could not be read")
     try:
-        load_codex_catalog(catalog).model(target_model)
+        load_catalog("codex", catalog=catalog).model(target_model)
     except CatalogError as exc:
         return Probe(False, str(exc))
     return Probe(True)

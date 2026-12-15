@@ -12,7 +12,7 @@ from .adapters.managed import managed_binary
 from .app_supervisor import RuntimeSupervisor, has_uncertain
 from .backends.claude import Cswap, DefaultClaudeBackend
 from .backends.codex import BoundCodexBackend
-from .catalog import CatalogError, load_codex_catalog
+from .catalog import CatalogError, load_catalog
 from .config import ConfigError, load_config
 from .coordinator import switch_account
 from .enrollment import (
@@ -158,7 +158,7 @@ def _dispatch(
             else {"enabled": False, "configured": False, "model": None}
         )
         try:
-            catalog = load_codex_catalog()
+            catalog = load_catalog("codex")
         except CatalogError:
             return {**status, "models": [], "default_model": None}
         return {

@@ -152,13 +152,14 @@ backend_ref = "private@example.test"
 def test_codex_fallback_settings_save_consent_and_preserve_order(tmp_path, monkeypatch):
     from ai_sub_switch import app_api, setup
     from ai_sub_switch.app_api import serve
-    from ai_sub_switch.catalog import load_codex_catalog
+    from ai_sub_switch.catalog import load_catalog
     from ai_sub_switch.config import load_config
 
     fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
     for module in (app_api, setup):
         monkeypatch.setattr(
-            module, "load_codex_catalog", lambda: load_codex_catalog(fixture)
+            module, "load_catalog",
+        lambda harness, version=None: load_catalog(harness, version, catalog=fixture),
         )
 
     config = tmp_path / "config.toml"

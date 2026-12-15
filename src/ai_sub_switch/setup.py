@@ -6,7 +6,7 @@ from pathlib import Path
 
 import tomlkit
 
-from .catalog import CatalogError, load_codex_catalog
+from .catalog import CatalogError, load_catalog
 from .config import ConfigError, load_config
 from .domain import Config
 
@@ -68,7 +68,7 @@ def set_codex_fallback(
     target = None
     if enabled and (model or not codex_fallback_status(config)["configured"]):
         try:
-            catalog = load_codex_catalog()
+            catalog = load_catalog("codex")
             target = catalog.model(model.strip() or catalog.default_model)
         except CatalogError as exc:
             raise ConfigError("Choose a Codex model from Conductor") from exc
