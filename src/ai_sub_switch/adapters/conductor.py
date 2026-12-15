@@ -265,7 +265,12 @@ class Conductor:
             ).fetchall()
         selected = []
         for item in reversed(events):
-            body = json.loads(item["content"])
+            try:
+                body = json.loads(item["content"])
+            except (TypeError, ValueError):
+                continue  # An unreadable row is no evidence of a block.
+            if not isinstance(body, dict):
+                continue
             if body.get("turnId") == turn_id and isinstance(
                 body.get("rawPayload"), dict
             ):

@@ -281,6 +281,34 @@ def test_observe_excludes_codex_chats_without_a_codex_backend(tmp_path):
     assert [turn.session_id for turn in adapter.observe(SINCE)] == ["cl"]
 
 
+def _unreadable_rows(path, session):
+    import sqlite3
+
+    with sqlite3.connect(path) as db:
+        for number, content in enumerate(("{not json", "[1]", None)):
+            db.execute(
+                "INSERT INTO session_events VALUES(?,?,"
+                "(SELECT MAX(session_index)+1 FROM session_events WHERE session_id=?),"
+                "'agent',?,'2026-12-15T10:00:06Z',NULL)",
+                (f"bad{number}", session, session, content),
+            )
+
+
+def test_unreadable_agent_rows_are_skipped(tmp_path):
+    path = blocked_codex(tmp_path)
+    _unreadable_rows(path, "cx")
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    turn = Conductor(path).blocked("cx", SINCE, {"codex": "codex"}, now=now)
+    assert turn is not None and turn.event_id == "fail"
+
+
+def test_an_unreadable_row_in_one_chat_does_not_stop_detection(tmp_path):
+    path = _mixed(tmp_path)
+    _unreadable_rows(path, "cl")
+    turns = _adapter(path, active="c1").observe(SINCE)
+    assert sorted(turn.session_id for turn in turns) == ["cl", "cx"]
+
+
 def test_a_time_only_reset_in_the_failure_minute_is_not_tomorrow():
     zone = ZoneInfo("Europe/Warsaw")
     failed = datetime(2026, 12, 4, 14, 3, 20, tzinfo=UTC)  # 15:03:20 in Warsaw
