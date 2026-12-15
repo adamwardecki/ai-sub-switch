@@ -1,0 +1,9 @@
+AXStaticText|Usage limit reached
+AXButton|see error
+AXStaticText|Usage limit has reset
+AXButton|Resume now
+AXButton|Turn on auto-resume
+AXPopUpButton|More
+AXPopUpButton|Change agent (GPT-6.2 Astra · High)
+AXTextField|Search models
+AXMenuItem|Opus 5.5 Claude Code
