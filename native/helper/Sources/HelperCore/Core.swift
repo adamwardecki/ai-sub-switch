@@ -174,13 +174,17 @@ public func quotaRetryIndex(_ nodes: [(String, String)]) -> Int? {
 /// directly followed by the button "see error". "Directly" is counted among the
 /// six roles scripts/ax-dump.swift prints (the set below), as in the capture:
 /// every other role between the two (groups, links, headings, images…) is
-/// skipped, while any of the six in between breaks the pair.
+/// skipped, while any of the six in between breaks the pair. The capture also
+/// shows the post-reset view: a later text "Usage limit has reset" means the
+/// limit has passed, so the view is refused.
 public func codexLimitIndex(_ nodes: [(String, String)]) -> Int? {
     let captured: Set<String> = ["AXStaticText", "AXButton", "AXPopUpButton", "AXMenuItem", "AXTextField", "AXTextArea"]
     let shown = nodes.indices.filter { captured.contains(nodes[$0].0) }
-    return zip(shown, shown.dropFirst()).reversed().first { text, button in
+    guard let (text, button) = zip(shown, shown.dropFirst()).reversed().first(where: { text, button in
         nodes[text] == ("AXStaticText", "Usage limit reached") && nodes[button] == ("AXButton", "see error")
-    }?.0
+    }) else { return nil }
+    let reset = shown.contains { $0 > button && nodes[$0] == ("AXStaticText", "Usage limit has reset") }
+    return reset ? nil : text
 }
 
 public final class IntentLedger {

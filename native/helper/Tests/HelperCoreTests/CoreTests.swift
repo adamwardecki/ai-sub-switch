@@ -167,8 +167,18 @@ final class CoreTests: XCTestCase {
                 let parts = line.split(separator: "|", maxSplits: 1).map(String.init)
                 return (parts[0], parts.count > 1 ? parts[1] : "")
             }
-        XCTAssertEqual(codexLimitIndex(lines), 0)
+        // The capture is Conductor's post-reset view: the limit has passed.
+        XCTAssertNil(codexLimitIndex(lines))
+        let banner: Set<String> = ["Usage limit has reset", "Resume now", "Turn on auto-resume"]
+        XCTAssertEqual(codexLimitIndex(lines.filter { !banner.contains($0.1) }), 0)
         XCTAssertNil(codexLimitIndex([("AXStaticText", "All good")]))
+    }
+    func testCodexLimitViewAfterTheResetIsRefused() {
+        let pair = [("AXStaticText", "Usage limit reached"), ("AXButton", "see error")]
+        let reset = ("AXStaticText", "Usage limit has reset")
+        XCTAssertNil(codexLimitIndex(pair + [("AXGroup", ""), reset]))
+        // A new limit after the reset is the view again.
+        XCTAssertEqual(codexLimitIndex(pair + [reset] + pair), 3)
     }
     func testCodexLimitViewNeedsTheExactPair() {
         let pair = [("AXStaticText", "Usage limit reached"), ("AXButton", "see error")]
