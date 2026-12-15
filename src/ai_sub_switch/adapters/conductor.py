@@ -52,7 +52,7 @@ def codex_reset(message, zone=None, failed_at=None) -> datetime | None:
     Without a zone the naive time is interpreted by the system, which applies
     the right DST offset for that date (a fixed offset would not). A reset that
     prints only a time is on the local date of `failed_at` (the failure event),
-    or the next day when that time is not after the failure.
+    or the next day when that time is more than 12 hours before the failure.
     """
     match = RESET.search(message) if isinstance(message, str) else None
     if match is None:
@@ -78,7 +78,7 @@ def codex_reset(message, zone=None, failed_at=None) -> datetime | None:
             naive = wall.replace(
                 hour=hour, minute=int(match[5]), second=0, microsecond=0
             )
-            if naive <= wall:
+            if wall - naive > timedelta(hours=12):
                 naive += timedelta(days=1)
     except ValueError:
         return None

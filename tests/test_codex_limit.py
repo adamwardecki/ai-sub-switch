@@ -249,3 +249,11 @@ def test_observe_drops_a_claude_turn_older_than_the_account_switch(tmp_path):
 def test_observe_excludes_codex_chats_without_a_codex_backend(tmp_path):
     adapter = _adapter(_mixed(tmp_path), active="c1", codex=False)
     assert [turn.session_id for turn in adapter.observe(SINCE)] == ["cl"]
+
+
+def test_a_time_only_reset_in_the_failure_minute_is_not_tomorrow():
+    zone = ZoneInfo("Europe/Warsaw")
+    failed = datetime(2026, 12, 4, 14, 3, 20, tzinfo=UTC)  # 15:03:20 in Warsaw
+    assert codex_reset("try again at 3:03 PM.", zone, failed) == datetime(
+        2026, 12, 4, 15, 3, tzinfo=zone
+    )
