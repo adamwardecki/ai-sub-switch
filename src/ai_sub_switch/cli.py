@@ -13,9 +13,15 @@ from .adapters.conductor import conductor_version
 from .adapters.managed import DATA
 from .backends.claude import Cswap
 from .config import ConfigError, load_config
-from .probe import probe_detect, probe_retry
+from .probe import (
+    probe_detect,
+    probe_handoff_claude,
+    probe_handoff_codex,
+    probe_retry,
+)
 from .queue import Queue
 from .runtime import CONFIG_PATH, STATE_PATH, runtime_paths
+from .setup import claude_targets, codex_target
 
 
 def parser() -> argparse.ArgumentParser:
@@ -88,7 +94,8 @@ def print_status(queue: Queue, as_json: bool) -> None:
 LABELS = {
     "detect": "Chat detection",
     "retry": "Retry in Conductor",
-    "codex": "Codex handoff",
+    "handoff_codex": "Handoff to Codex",
+    "handoff_claude": "Handoff to Claude",
 }
 
 
@@ -96,7 +103,17 @@ def doctor_probes(config) -> dict:
     database = config.conductor_db if config else DATA / "conductor.db"
     detect = probe_detect(database)
     # The helper runs inside the app, so doctor checks only what it can see.
-    return {"detect": detect, "retry": probe_retry(detect, helper=(True, True))}
+    retry = probe_retry(detect, helper=(True, True))
+    return {
+        "detect": detect,
+        "retry": retry,
+        "handoff_codex": probe_handoff_codex(
+            retry, codex_target(config) if config else None
+        ),
+        "handoff_claude": probe_handoff_claude(
+            retry, claude_targets(config) if config else set()
+        ),
+    }
 
 
 def doctor(config: Path, state: Path) -> None:

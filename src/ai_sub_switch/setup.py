@@ -12,13 +12,29 @@ from .domain import Config
 
 
 def codex_target(config: Config) -> str | None:
-    """The one Codex model that Claude chats continue in, if configured."""
+    """The Codex model Claude chats continue in; None while handoff is off."""
+    return _mapped_codex_target(config) if config.handoff else None
+
+
+def _mapped_codex_target(config: Config) -> str | None:
+    """The one mapped Codex model, whether or not handoff is on."""
     targets = {
         rule.target.model
         for rule in config.mappings
         if rule.source_provider == "claude" and rule.destination_provider == "codex"
     }
     return targets.pop() if len(targets) == 1 else None
+
+
+def claude_targets(config: Config) -> set[str]:
+    """Claude models that Codex chats continue in."""
+    if not config.handoff:
+        return set()
+    return {
+        rule.target.model
+        for rule in config.mappings
+        if rule.source_provider == "codex" and rule.destination_provider == "claude"
+    }
 
 
 def codex_fallback_status(config: Config) -> dict:
@@ -44,12 +60,12 @@ def codex_fallback_status(config: Config) -> dict:
             and rule.target.effort is not None
             for rule in config.mappings
         )
-        and codex_target(config) is not None
+        and _mapped_codex_target(config) is not None
     )
     return {
         "enabled": config.handoff,
         "configured": configured,
-        "model": codex_target(config),
+        "model": _mapped_codex_target(config),
     }
 
 

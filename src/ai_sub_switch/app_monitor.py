@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 from time import monotonic, sleep
 
+from . import catalog
 from .adapters.conductor import Conductor
 from .adapters.conductor_codex import verify_managed_executable
 from .adapters.conductor_retry import ConductorRetryAdapter
@@ -22,14 +23,15 @@ from .operations import OperationGate
 from .probe import (
     Probe,
     ProbeSet,
-    probe_codex,
     probe_detect,
+    probe_handoff_claude,
+    probe_handoff_codex,
     probe_retry,
     probe_switch,
 )
 from .queue import Queue
 from .runtime import runtime_paths
-from .setup import codex_target
+from .setup import claude_targets, codex_target
 from .standalone import tick_standalone
 
 
@@ -102,7 +104,12 @@ def pause_between_ticks(desktop, queue, *, sleep=sleep, clock=monotonic) -> None
 
 
 def watched_files() -> tuple[Path, ...]:
-    return (APP / "Contents/Info.plist", DATA / "bin/claude", DATA / "bin/codex")
+    return (
+        APP / "Contents/Info.plist",
+        DATA / "bin/claude",
+        DATA / "bin/codex",
+        catalog.CATALOG,
+    )
 
 
 def static_checks(config, backend) -> dict[str, Probe]:
@@ -119,7 +126,8 @@ def static_checks(config, backend) -> dict[str, Probe]:
         "detect": detect,
         "switch": switch,
         "retry": retry,
-        "codex": probe_codex(retry, codex_target(config)),
+        "handoff_codex": probe_handoff_codex(retry, codex_target(config)),
+        "handoff_claude": probe_handoff_claude(retry, claude_targets(config)),
     }
 
 
@@ -137,9 +145,10 @@ def live_checks(
             live["retry"] = probe_retry(
                 live["detect"], lambda: None, helper=(running, trusted)
             )
-    if not live["retry"].ok:
-        live["codex"] = Probe(False, "Codex handoff needs Retry in Conductor")
-    live.setdefault("codex", Probe(False, "Codex handoff is not set up"))
+    for name, side in (("handoff_codex", "Codex"), ("handoff_claude", "Claude")):
+        if not live["retry"].ok:
+            live[name] = Probe(False, f"Handoff to {side} needs Retry in Conductor")
+        live.setdefault(name, Probe(False, f"Handoff to {side} is not set up"))
     return live, running, trusted
 
 

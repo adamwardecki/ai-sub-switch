@@ -100,7 +100,7 @@ def test_probe_set_reruns_only_when_installed_files_change(tmp_path):
 def test_codex_needs_retry_a_signed_binary_drafts_and_a_known_model(tmp_path):
     from pathlib import Path
 
-    from ai_sub_switch.probe import probe_codex
+    from ai_sub_switch.probe import probe_handoff_codex
 
     fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
     drafts = tmp_path / "drafts.json"
@@ -108,12 +108,15 @@ def test_codex_needs_retry_a_signed_binary_drafts_and_a_known_model(tmp_path):
     ok = Probe(True)
     signed = lambda: None
     args = {"verify": signed, "drafts": drafts, "catalog": fixture}
-    assert probe_codex(ok, "gpt-6.2-sol", **args) == ok
-    assert not probe_codex(Probe(False, "x"), "gpt-6.2-sol", **args).ok
-    assert "not in Conductor's picker" in probe_codex(ok, "gpt-6-astra", **args).reason
-    assert not probe_codex(ok, None, **args).ok
+    assert probe_handoff_codex(ok, "gpt-6.2-sol", **args) == ok
+    assert not probe_handoff_codex(Probe(False, "x"), "gpt-6.2-sol", **args).ok
+    assert (
+        "not in Conductor's picker"
+        in probe_handoff_codex(ok, "gpt-6-astra", **args).reason
+    )
+    assert not probe_handoff_codex(ok, None, **args).ok
     drafts.write_text("{")
-    assert "drafts" in probe_codex(ok, "gpt-6.2-sol", **args).reason
+    assert "drafts" in probe_handoff_codex(ok, "gpt-6.2-sol", **args).reason
 
 
 def test_detect_reports_changed_user_messages(tmp_path):
@@ -125,3 +128,34 @@ def test_detect_reports_changed_user_messages(tmp_path):
     assert probe_detect(path) == Probe(
         False, "Conductor's user messages changed format"
     )
+
+
+def test_handoff_to_claude_needs_retry_a_catalog_config_and_known_targets():
+    from pathlib import Path
+
+    from ai_sub_switch.probe import probe_handoff_claude
+
+    fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
+    ok = Probe(True)
+    args = {"catalog": fixture}
+    assert probe_handoff_claude(
+        Probe(False, "x"), {"opus-5-5-1m"}, version=lambda: "2.1.332", **args
+    ) == Probe(False, "Handoff to Claude needs Retry in Conductor")
+    assert probe_handoff_claude(ok, set(), version=lambda: "2.1.332", **args) == Probe(
+        False, "Handoff to Claude is not set up"
+    )
+    assert (
+        probe_handoff_claude(ok, {"opus-5-5-1m"}, version=lambda: "2.1.332", **args)
+        == ok
+    )
+    assert not probe_handoff_claude(
+        ok, {"opus-4-8"}, version=lambda: "2.1.332", **args
+    ).ok
+    assert not probe_handoff_claude(
+        ok, {"opus-5-5-1m"}, version=lambda: "1.0.0", **args
+    ).ok
+
+    def loop():
+        raise RuntimeError("Symlink loop")
+
+    assert not probe_handoff_claude(ok, {"opus-5-5-1m"}, version=loop, **args).ok

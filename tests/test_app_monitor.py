@@ -116,10 +116,11 @@ def test_live_checks_turn_retry_off_without_a_trusted_helper():
     live, running, trusted = live_checks(probes, desktop)
     assert running is True and trusted is False
     assert "Accessibility" in live["retry"].reason
-    assert not live["codex"].ok
+    assert not live["handoff_codex"].ok and not live["handoff_claude"].ok
     desktop.trusted = lambda: True
     live, _, _ = live_checks(probes, desktop)
     assert live["retry"].ok and live["switch"].ok
-    assert live["codex"].reason == "Codex handoff is not set up"
+    assert live["handoff_codex"].reason == "Handoff to Codex is not set up"
+    assert live["handoff_claude"].reason == "Handoff to Claude is not set up"
     live, running, trusted = live_checks(probes, None)
     assert running is None and live["retry"].ok

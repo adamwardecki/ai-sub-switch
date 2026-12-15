@@ -9,7 +9,13 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from .adapters.managed import APP, DATA, verify_managed, verify_signature
+from .adapters.managed import (
+    APP,
+    DATA,
+    managed_version,
+    verify_managed,
+    verify_signature,
+)
 from .catalog import CatalogError, load_catalog
 
 COLUMNS = {
@@ -184,7 +190,7 @@ class ProbeSet:
 DRAFTS = DATA / "local-storage.subsystem.composer-drafts.json"
 
 
-def probe_codex(
+def probe_handoff_codex(
     retry: Probe,
     target_model: str | None,
     *,
@@ -193,9 +199,9 @@ def probe_codex(
     catalog: Path | None = None,
 ) -> Probe:
     if not retry.ok:
-        return Probe(False, "Codex handoff needs Retry in Conductor")
+        return Probe(False, "Handoff to Codex needs Retry in Conductor")
     if target_model is None:
-        return Probe(False, "Codex handoff is not set up")
+        return Probe(False, "Handoff to Codex is not set up")
     try:
         verify()
     except FAILURES:
@@ -208,4 +214,24 @@ def probe_codex(
         load_catalog("codex", catalog=catalog).model(target_model)
     except CatalogError as exc:
         return Probe(False, str(exc))
+    return Probe(True)
+
+
+def probe_handoff_claude(
+    retry: Probe,
+    targets: set[str],
+    *,
+    version: Callable[[], str] = lambda: managed_version("claude"),
+    catalog: Path | None = None,
+) -> Probe:
+    if not retry.ok:
+        return Probe(False, "Handoff to Claude needs Retry in Conductor")
+    if not targets:
+        return Probe(False, "Handoff to Claude is not set up")
+    try:
+        models = load_catalog("claude", version(), catalog=catalog)
+        for target in sorted(targets):
+            models.model(target)
+    except (CatalogError, OSError, ValueError, RuntimeError) as exc:
+        return Probe(False, f"Handoff to Claude off: {exc}")
     return Probe(True)
