@@ -12,7 +12,7 @@ from pathlib import Path
 from claude_swap.paths import get_default_global_config_path
 from claude_swap.switcher import ClaudeAccountSwitcher
 
-from .backends.claude import DefaultClaudeBackend
+from .backends.claude import DefaultClaudeBackend, live_login_verdict
 from .domain import Account
 from .operations import OperationGate
 from .setup import import_accounts
@@ -28,6 +28,10 @@ class IdentityChanged(RuntimeError):
 
 class EnrollmentUncertain(RuntimeError):
     pass
+
+
+class LoginMismatch(RuntimeError):
+    """Claude Code is signed in as a different account than the one to repair."""
 
 
 @dataclass(frozen=True)
@@ -59,7 +63,11 @@ def read_default_identity() -> Identity:
     return Identity(*values)
 
 
-def capture_default_login(identity: Identity, label: str) -> None:
+def capture_default_login(identity: Identity, label: str | None) -> None:
+    """Save the current login; an enrolled login is refreshed in place.
+
+    A ``None`` label keeps the alias cswap already has for that slot.
+    """
     DefaultClaudeBackend._check_profile()
     expected = (identity.email, identity.organization, identity.account)
 
@@ -97,13 +105,7 @@ def confirm_enrollment(
         raise ValueError("Invalid identity fingerprint")
     marker = gate.path.parent / "enrollment.pending"
     with gate.acquire("account enrollment"):
-        if gate.has_uncertain is not None and gate.has_uncertain():
-            raise EnrollmentUncertain("Inspect uncertain recovery before enrolling")
-        if marker.exists():
-            raise EnrollmentUncertain("Inspect the prior capture before retrying")
-        identity = read_identity()
-        if fingerprint != identity.fingerprint:
-            raise IdentityChanged("Review the current Claude login again")
+        identity = _begin(gate, marker, fingerprint, read_identity)
         known = enrolled()
         if any(
             item.label.casefold() == label.casefold()
@@ -112,27 +114,86 @@ def confirm_enrollment(
             for item in known
         ):
             raise ValueError("That label belongs to another account")
-        fd = os.open(
-            marker, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600
+        return _capture(
+            marker,
+            identity,
+            lambda: capture(identity, label.strip()),
+            enrolled,
+            lambda matches: import_accounts(config, matches),
         )
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(identity.fingerprint + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        try:
-            capture(identity, label.strip())
-            matches = [
-                item
-                for item in enrolled()
-                if (item.backend_ref, item.organization_id or "")
-                == (identity.email, identity.organization)
-            ]
-            if len(matches) != 1:
-                raise RuntimeError("Cannot identify the saved account")
-            import_accounts(config, matches)
-        except Exception as exc:
-            raise EnrollmentUncertain(
-                "Inspect the prior capture before retrying"
-            ) from exc
-        marker.unlink()
-        return matches[0]
+
+
+def _begin(gate: OperationGate, marker: Path, fingerprint: str, read_identity):
+    if gate.has_uncertain is not None and gate.has_uncertain():
+        raise EnrollmentUncertain("Inspect uncertain recovery before enrolling")
+    if marker.exists():
+        raise EnrollmentUncertain("Inspect the prior capture before retrying")
+    identity = read_identity()
+    if fingerprint != identity.fingerprint:
+        raise IdentityChanged("Review the current Claude login again")
+    return identity
+
+
+def _capture(marker, identity, capture, enrolled, finish=None) -> Account:
+    fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(identity.fingerprint + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    try:
+        capture()
+        matches = [
+            item
+            for item in enrolled()
+            if (item.backend_ref, item.organization_id or "")
+            == (identity.email, identity.organization)
+        ]
+        if len(matches) != 1:
+            raise RuntimeError("Cannot identify the saved account")
+        if finish is not None:
+            finish(matches)
+    except Exception as exc:
+        raise EnrollmentUncertain("Inspect the prior capture before retrying") from exc
+    marker.unlink()
+    return matches[0]
+
+
+def repair_enrollment(
+    gate: OperationGate,
+    account: Account,
+    fingerprint: str,
+    *,
+    enrolled: Callable[[], tuple[Account, ...]],
+    read_identity: Callable[[], Identity] = read_default_identity,
+    capture: Callable[[Identity, str | None], None] = capture_default_login,
+    verdict: Callable[[str, str], str] = live_login_verdict,
+) -> Account:
+    """Re-save Claude Code's current login over an enrolled account's spent copy.
+
+    Only the account Claude Code is signed in as can be repaired: the login
+    the user reviewed must still be current, must be this account, and must
+    already be enrolled, and must not be the generation cswap condemned (saving
+    that would lift the quarantine on a login that still fails). The storage choice was acknowledged at enrollment,
+    and the account's labels are left as they are.
+    """
+    if account.provider != "claude":
+        raise ValueError("Only Claude accounts can be repaired")
+    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        raise ValueError("Invalid identity fingerprint")
+    marker = gate.path.parent / "enrollment.pending"
+    with gate.acquire("account repair"):
+        identity = _begin(gate, marker, fingerprint, read_identity)
+        if identity.email != account.backend_ref or (
+            account.organization_id is not None
+            and identity.organization != account.organization_id
+        ):
+            raise LoginMismatch("Claude Code is signed in as another account")
+        if not any(
+            (item.backend_ref, item.organization_id or "")
+            == (identity.email, identity.organization)
+            for item in enrolled()
+        ):
+            raise ValueError("This login is not enrolled")
+        if verdict(identity.email, identity.organization) == "dead":
+            raise LoginRequired("Sign in to Claude Code again first")
+        return _capture(marker, identity, lambda: capture(identity, None), enrolled)
