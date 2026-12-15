@@ -194,26 +194,21 @@ def _route_codex_to_claude(document, source: str, target: str) -> None:
     """Add Codex to Claude rules, or point one Codex model at another Claude model.
 
     Without a source, every Codex picker model plus "*" (models Conductor adds
-    later) gets a rule to the default Claude model; existing rules keep their
-    target. With a source, that one rule is created or retargeted.
+    later) gets a rule; existing rules keep their target. New rules follow the
+    "*" rule when there is one, otherwise the default Claude model, so the
+    Claude catalog is read only when a rule must be created. With a source,
+    that one rule is created or retargeted.
     """
     try:
         codex = load_catalog("codex")
-        claude = load_catalog("claude", managed_version("claude"))
-        chosen = claude.model(target or claude.default_model)
-    except (OSError, ValueError, RuntimeError) as exc:
-        # CatalogError is a ValueError. managed_version raises OSError or
-        # ValueError, and RuntimeError for a symlink loop on Python 3.12.
-        raise ConfigError("Choose a Claude model from Conductor") from exc
-    if "mappings" not in document:
-        document["mappings"] = tomlkit.aot()
-    rows = document["mappings"]
+    except CatalogError as exc:
+        raise ConfigError("Choose a Codex model from Conductor") from exc
 
     def find(source_model):
         return next(
             (
                 rule
-                for rule in rows
+                for rule in document.get("mappings", [])
                 if (
                     rule["source_provider"],
                     rule["source_model"],
@@ -224,16 +219,19 @@ def _route_codex_to_claude(document, source: str, target: str) -> None:
             None,
         )
 
-    def add(source_model):
+    def add(source_model, target_model, effort):
+        if "mappings" not in document:
+            document["mappings"] = tomlkit.aot()
         rule = tomlkit.table()
         rule.update(
             source_provider="codex",
             source_model=source_model,
             destination_provider="claude",
-            target_model=chosen.id,
-            effort=chosen.default_effort,
+            target_model=target_model,
         )
-        rows.append(rule)
+        if effort is not None:
+            rule["effort"] = effort
+        document["mappings"].append(rule)
 
     if source:
         if source != "*":
@@ -241,15 +239,40 @@ def _route_codex_to_claude(document, source: str, target: str) -> None:
                 codex.model(source)  # Refuse models Conductor's picker lacks.
             except CatalogError as exc:
                 raise ConfigError("Choose a Codex model from Conductor") from exc
+        chosen = _claude_model(target)
         rule = find(source)
         if rule is None:
-            add(source)
+            add(source, chosen.id, chosen.default_effort)
         else:
             rule.update(target_model=chosen.id, effort=chosen.default_effort)
+        return
+    missing = [
+        source_model
+        for source_model in [m.id for m in codex.selectable()] + ["*"]
+        if find(source_model) is None
+    ]
+    if not missing:
+        return
+    other = find("*")
+    if other is not None:
+        target_model = str(other["target_model"])
+        effort = str(other["effort"]) if "effort" in other else None
     else:
-        for source_model in [m.id for m in codex.selectable()] + ["*"]:
-            if find(source_model) is None:
-                add(source_model)
+        chosen = _claude_model("")
+        target_model, effort = chosen.id, chosen.default_effort
+    for source_model in missing:
+        add(source_model, target_model, effort)
+
+
+def _claude_model(target: str):
+    """A Claude picker model for the installed Claude Code; the default if blank."""
+    try:
+        claude = load_catalog("claude", managed_version("claude"))
+        return claude.model(target or claude.default_model)
+    except (OSError, ValueError, RuntimeError) as exc:
+        # CatalogError is a ValueError. managed_version raises OSError or
+        # ValueError, and RuntimeError for a symlink loop on Python 3.12.
+        raise ConfigError("Choose a Claude model from Conductor") from exc
 
 
 def import_accounts(path, accounts):

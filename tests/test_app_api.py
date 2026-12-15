@@ -282,3 +282,12 @@ def test_handoff_get_keeps_codex_models_without_a_claude_version(tmp_path, monke
     )["data"]
     assert payload["claude_models"] == [] and payload["default_claude_model"] is None
     assert len(payload["codex_models"]) == 2
+
+
+def test_handoff_route_needs_a_source_and_a_target(tmp_path):
+    config, state = tmp_path / "config.toml", tmp_path / "state"
+    for source, target in (("", "sonnet-5-5-1m"), ("gpt-5.5", "  ")):
+        reply = _handoff_request(
+            config, state, "handoff.set", enabled=True, source=source, target=target
+        )
+        assert reply["error"]["code"] == "invalid_request"

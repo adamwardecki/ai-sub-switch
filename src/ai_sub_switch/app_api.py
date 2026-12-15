@@ -271,8 +271,10 @@ def _valid_args(command: str, args: object) -> bool:
             or (
                 args["enabled"]
                 and args.keys() == {"enabled", "source", "target"}
-                and isinstance(args["source"], str)
-                and isinstance(args["target"], str)
+                and all(
+                    isinstance(args[key], str) and args[key].strip()
+                    for key in ("source", "target")
+                )
             )
             or (
                 args["enabled"]

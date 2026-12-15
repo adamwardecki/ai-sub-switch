@@ -1022,11 +1022,17 @@ private struct AccountSettings: View {
 
     private func saveCodexModel(_ model: String) async {
         await perform {
-            handoff = try await Task.detached {
-                try Snapshot.requestPayload(
-                    .handoffSet, args: ["enabled": .flag(true), "model": .text(model)]
-                ) as Handoff
-            }.value
+            do {
+                handoff = try await Task.detached {
+                    try Snapshot.requestPayload(
+                        .handoffSet, args: ["enabled": .flag(true), "model": .text(model)]
+                    ) as Handoff
+                }.value
+            } catch {
+                // Never leave the picker on a model that wasn't saved.
+                codexModel = handoff?.model ?? codexModel
+                throw error
+            }
         }
     }
 
@@ -1066,9 +1072,14 @@ private struct AccountSettings: View {
                 codexModel = handoff?.model ?? codexModel
                 showCodexSetup = false
             } catch {
-                handoff = (try? await Task.detached {
+                let reloaded = try? await Task.detached {
                     try Snapshot.requestPayload(.handoffGet) as Handoff
-                }.value) ?? handoff
+                }.value
+                if let reloaded {
+                    handoff = reloaded
+                    if let models = reloaded.codex_models, !models.isEmpty { codexModels = models }
+                    if let models = reloaded.claude_models, !models.isEmpty { claudeCatalog = models }
+                }
                 recovery = (try? await Task.detached {
                     try Snapshot.requestPayload(.recoveryStatus) as RecoveryStatus
                 }.value) ?? recovery

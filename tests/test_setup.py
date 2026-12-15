@@ -297,3 +297,68 @@ def test_handoff_needs_the_installed_claude_version(configured, monkeypatch):
     with pytest.raises(ConfigError, match="Choose a Claude model"):
         setup.set_handoff(configured, True)
     assert configured.read_bytes() == original
+
+
+def test_codex_model_change_needs_no_claude_catalog_once_routed(
+    configured, monkeypatch
+):
+    from ai_sub_switch import setup
+
+    monkeypatch.setattr(setup, "managed_version", lambda name: "2.1.332")
+    setup.set_handoff(configured, True)
+
+    def missing(name):
+        raise OSError("no managed claude")
+
+    monkeypatch.setattr(setup, "managed_version", missing)
+    status = setup.set_handoff(configured, True, model="gpt-5.5")
+    assert status["model"] == "gpt-5.5"
+    assert setup.set_handoff(configured, True)["enabled"] is True
+    with pytest.raises(ConfigError, match="Choose a Claude model"):
+        setup.set_handoff(configured, True, source="gpt-5.5", target="sonnet-5-5-1m")
+
+
+def _catalog_with_codex_model(tmp_path, model_id):
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures/model-catalog-cache.json"
+
+    def decode(value):
+        while isinstance(value, str):
+            value = json.loads(value)
+        return value
+
+    inner = decode(decode(json.loads(fixture.read_text())["catalog"])["catalog"])
+    models = inner["harnesses"]["codex"]["configs"][0]["models"]
+    models.append(dict(models[0], id=model_id, label="GPT-7"))
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({"catalog": {"catalog": inner}}))
+    return path
+
+
+def test_new_codex_models_follow_the_other_codex_models_route(
+    configured, monkeypatch, tmp_path
+):
+    from ai_sub_switch import catalog, setup
+
+    monkeypatch.setattr(setup, "managed_version", lambda name: "2.1.332")
+    setup.set_handoff(configured, True)
+    setup.set_handoff(configured, True, source="*", target="sonnet-5-5-1m")
+    monkeypatch.setattr(
+        catalog, "CATALOG", _catalog_with_codex_model(tmp_path, "gpt-7")
+    )
+    status = setup.set_handoff(configured, True)
+    to_claude = {row["source"]: row["target"] for row in status["to_claude"]}
+    assert to_claude["gpt-7"] == "sonnet-5-5-1m"
+    assert to_claude["gpt-5.5"] == "opus-5-5-1m"
+
+
+def test_unreadable_codex_catalog_asks_for_a_codex_model(
+    configured, monkeypatch, tmp_path
+):
+    from ai_sub_switch import catalog, setup
+
+    monkeypatch.setattr(setup, "managed_version", lambda name: "2.1.332")
+    monkeypatch.setattr(catalog, "CATALOG", tmp_path / "missing.json")
+    with pytest.raises(ConfigError, match="Choose a Codex model"):
+        setup.set_handoff(configured, True)
