@@ -26,6 +26,62 @@ def continuation_prompt(intent_id: str) -> str:
     )
 
 
+RESET = re.compile(
+    r"try again at ([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) (\d{1,2}):(\d{2}) (AM|PM)"
+)
+MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+
+
+def codex_reset(message: str, zone=None) -> datetime | None:
+    """The reset time Codex prints, in the Mac's local time unless `zone` is given.
+
+    Without a zone the naive time is interpreted by the system, which applies
+    the right DST offset for that date (a fixed offset would not).
+    """
+    match = RESET.search(message or "")
+    if match is None or match[1] not in MONTHS:
+        return None
+    hour = int(match[4]) % 12 + (12 if match[6] == "PM" else 0)
+    try:
+        naive = datetime(
+            int(match[3]),
+            MONTHS.index(match[1]) + 1,
+            int(match[2]),
+            hour,
+            int(match[5]),
+        )
+    except ValueError:
+        return None
+    return naive.replace(tzinfo=zone) if zone is not None else naive.astimezone()
+
+
+def _codex_failure(event) -> dict | None:
+    inner = event.get("event")
+    if not isinstance(inner, dict) or inner.get("type") != "turn.failed":
+        return None
+    error = inner.get("error")
+    if isinstance(error, dict) and error.get("codexErrorInfo") == "usageLimitExceeded":
+        return error
+    return None
+
+
+def codex_limit(events) -> bool:
+    return any(_codex_failure(event) is not None for event in events)
+
+
 def quota_failure(events):
     rejection = None
     terminal = False
@@ -114,12 +170,12 @@ class Conductor:
             return bool(
                 db.execute("""
                 SELECT 1 FROM sessions s JOIN workspaces w ON w.local_id=s.workspace_id
-                WHERE s.agent_type='claude' AND w.state='ready' AND
+                WHERE s.agent_type IN ('claude','codex') AND w.state='ready' AND
                 COALESCE(s.is_hidden,0)=0 AND s.status IN ('working','waiting') LIMIT 1
             """).fetchone()
             )
 
-    def blocked(self, session_id, since, accounts):
+    def blocked(self, session_id, since, accounts, *, now=None):
         with self._connect() as db:
             row = db.execute(
                 """
@@ -154,17 +210,32 @@ class Conductor:
                 body.get("rawPayload"), dict
             ):
                 selected.append((item, body["rawPayload"]))
-        reset = quota_failure([value for _, value in selected])
-        if reset is None:
-            return None
-        item = next(
-            item
-            for item, value in reversed(selected)
-            if value.get("type") == "assistant"
-            and value.get("error") == "rate_limit"
-            and not value.get("parent_tool_use_id")
-            and not value.get("agent_id")
-        )
+        payloads = [value for _, value in selected]
+        if row["agent_type"] == "codex":
+            if not codex_limit(payloads):
+                return None
+            item, error = next(
+                (item, _codex_failure(value))
+                for item, value in reversed(selected)
+                if _codex_failure(value) is not None
+            )
+            reset = codex_reset(error.get("message", ""))
+            if reset is not None and reset <= (now or datetime.now(UTC)):
+                return None  # Codex has capacity again; the user retries in place.
+            effort = row["codex_thinking_level"]
+        else:
+            reset = quota_failure(payloads)
+            if reset is None:
+                return None
+            item = next(
+                item
+                for item, value in reversed(selected)
+                if value.get("type") == "assistant"
+                and value.get("error") == "rate_limit"
+                and not value.get("parent_tool_use_id")
+                and not value.get("agent_id")
+            )
+            effort = row["claude_effort_level"]
         observed = datetime.fromisoformat(item["received_at"])
         if observed.tzinfo is None:
             observed = observed.replace(tzinfo=UTC)
@@ -176,7 +247,7 @@ class Conductor:
             turn_id,
             item["event_id"],
             accounts[row["agent_type"]],
-            ModelChoice("claude", row["model"], row["claude_effort_level"]),
+            ModelChoice(row["agent_type"], row["model"], effort),
             observed,
             reset,
         )
@@ -204,7 +275,7 @@ class Conductor:
                 row[0]
                 for row in db.execute("""
                 SELECT s.id FROM sessions s JOIN workspaces w ON w.local_id=s.workspace_id
-                WHERE w.state='ready' AND s.agent_type='claude' AND COALESCE(s.is_hidden,0)=0
+                WHERE w.state='ready' AND s.agent_type IN ('claude','codex') AND COALESCE(s.is_hidden,0)=0
                 AND s.status IN ('idle','error')
             """)
             ]

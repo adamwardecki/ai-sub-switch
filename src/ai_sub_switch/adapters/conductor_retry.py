@@ -92,15 +92,21 @@ class ConductorRetryAdapter:
             self.queue.set("account_since", changed.isoformat())
             baseline = changed.isoformat()
         self.queue.set("active", active or "")
-        if not active:
-            return ()
-        floor = max(since, datetime.fromisoformat(baseline)) if baseline else since
-        return tuple(
-            replace(turn, host_instance=self.instance_id)
-            for session in self.observer.sessions()
-            if (turn := self.observer.blocked(session, floor, {"claude": active}))
-            is not None
+        claude_floor = (
+            max(since, datetime.fromisoformat(baseline)) if baseline else since
         )
+        accounts = {"claude": active} if active else {}
+        if self.codex is not None:
+            accounts["codex"] = self.codex.account.id
+        turns = []
+        for session in self.observer.sessions():
+            turn = self.observer.blocked(session, since, accounts)
+            if turn is None:
+                continue
+            if turn.source.provider == "claude" and turn.observed_at < claude_floor:
+                continue
+            turns.append(replace(turn, host_instance=self.instance_id))
+        return tuple(turns)
 
     def binding(self, account):
         if account.provider == "claude":
