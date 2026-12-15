@@ -1,9 +1,9 @@
-import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from conductor_db import add_chat, add_user_turn, make_db
 
 from ai_sub_switch.adapters.conductor import Conductor
 from ai_sub_switch.contracts import Binding, Candidate
@@ -51,38 +51,23 @@ def handoff(tmp_path):
         f"session-transcript-{SOURCE}.md) Read the attached transcript and "
         f"continue the unfinished request. Handoff reference {marker}."
     )
-    with sqlite3.connect(host_db) as db:
-        db.executescript("""
-            CREATE TABLE workspaces(local_id TEXT,state TEXT);
-            CREATE TABLE sessions(id TEXT,workspace_id TEXT,agent_type TEXT,model TEXT,
-                                  codex_thinking_level TEXT,is_hidden INTEGER);
-            CREATE TABLE session_messages(id TEXT,session_id TEXT,role TEXT,turn_id TEXT,
-                                          content TEXT,model TEXT,sent_at TEXT,cancelled_at TEXT);
-            CREATE TABLE session_events(event_id TEXT, session_id TEXT,event_type TEXT,
-                                        reverted_at TEXT,content TEXT);
-        """)
-        db.execute("INSERT INTO workspaces VALUES(?,'ready')", (WORKSPACE,))
-        db.execute(
-            "INSERT INTO sessions VALUES(?,?,'claude','sonnet',NULL,0)",
-            (SOURCE, WORKSPACE),
-        )
-        db.execute(
-            "INSERT INTO sessions VALUES(?,?,'codex','gpt-6.2-sol','high',0)",
-            (DESTINATION, WORKSPACE),
-        )
-        db.execute(
-            "INSERT INTO session_messages VALUES('source',?,'user',?,'source','sonnet','sent',NULL)",
-            (SOURCE, SOURCE_TURN),
-        )
-        db.execute(
-            "INSERT INTO session_messages VALUES('destination',?,'user',?,?,'gpt-6.2-sol','sent',NULL)",
-            (DESTINATION, DESTINATION_TURN, content),
-        )
-        event = {"state": "sent", "turnId": DESTINATION_TURN, "message": content}
-        db.execute(
-            "INSERT INTO session_events VALUES('sent-event',?,'userMessage',NULL,?)",
-            (DESTINATION, json.dumps(event)),
-        )
+    make_db(host_db, workspace=WORKSPACE)
+    add_chat(host_db, SOURCE, agent="claude", model="sonnet", workspace=WORKSPACE)
+    add_chat(
+        host_db,
+        DESTINATION,
+        agent="codex",
+        model="gpt-6.2-sol",
+        claude_effort="low",
+        codex_effort="high",
+        workspace=WORKSPACE,
+    )
+    add_user_turn(
+        host_db, SOURCE, SOURCE_TURN, message="source", event_id="source-event"
+    )
+    add_user_turn(
+        host_db, DESTINATION, DESTINATION_TURN, message=content, event_id="sent-event"
+    )
     return host_db, queue_db
 
 
@@ -98,6 +83,7 @@ def test_conductor_reconciles_exact_sent_handoff_after_restart(handoff):
         assert receipt.destination_session == DESTINATION
         assert receipt.source_turn == SOURCE_TURN
         assert receipt.sent_event_id == "sent-event"
+        assert receipt.destination_turn == DESTINATION_TURN
         assert receipt.transcript_ref == f"session-transcript-{SOURCE}.md"
         assert queue.reconcile_receipt(intent, receipt)
         assert not queue.has_uncertain()
@@ -106,10 +92,10 @@ def test_conductor_reconciles_exact_sent_handoff_after_restart(handoff):
 @pytest.mark.parametrize(
     "change",
     [
-        "UPDATE session_messages SET sent_at=NULL WHERE id='destination'",
-        "UPDATE session_messages SET cancelled_at='cancelled' WHERE id='destination'",
-        "UPDATE session_messages SET turn_id='other' WHERE id='source'",
-        "UPDATE session_messages SET model='other' WHERE id='destination'",
+        f"UPDATE session_events SET content=json_set(content,'$.turnId','other') WHERE session_id='{SOURCE}'",
+        f"UPDATE session_events SET content=json_set(content,'$.state','queued') WHERE session_id='{SOURCE}'",
+        "UPDATE session_events SET content=json_set(content,'$.message',replace(json_extract(content,'$.message'),'%2Fsession-transcript','%2Fother-session-transcript')) WHERE event_id='sent-event'",
+        f"UPDATE sessions SET agent_type='codex' WHERE id='{SOURCE}'",
         "UPDATE sessions SET workspace_id='other' WHERE agent_type='codex'",
         "UPDATE sessions SET agent_type='claude' WHERE agent_type='codex'",
         "UPDATE sessions SET model='other' WHERE agent_type='codex'",
@@ -118,8 +104,7 @@ def test_conductor_reconciles_exact_sent_handoff_after_restart(handoff):
         "UPDATE session_events SET content='invalid json'",
         "UPDATE session_events SET content=json_set(content,'$.state','draft')",
         "UPDATE session_events SET content=json_set(content,'$.message','different content')",
-        "UPDATE session_messages SET content=replace(content,'%2Fsession-transcript','%2Fother-session-transcript')",
-        "INSERT INTO session_events SELECT 'duplicate',session_id,event_type,NULL,content FROM session_events",
+        f"INSERT INTO session_events SELECT 'duplicate',session_id,session_index+10,event_type,content,received_at,NULL FROM session_events WHERE session_id='{DESTINATION}'",
     ],
 )
 def test_conductor_requires_unambiguous_sent_handoff(handoff, change):
@@ -136,10 +121,10 @@ def test_transcript_filename_in_plain_text_is_not_an_attachment_receipt(handoff)
     host_db, queue_db = handoff
     with sqlite3.connect(host_db) as db:
         db.execute(
-            "UPDATE session_messages SET content=substr(content, instr(content, 'session-transcript-')) WHERE id='destination'"
-        )
-        db.execute(
-            "UPDATE session_events SET content=json_set(content,'$.message',(SELECT content FROM session_messages WHERE id='destination'))"
+            "UPDATE session_events SET content=json_set(content,'$.message',"
+            "substr(json_extract(content,'$.message'),"
+            "instr(json_extract(content,'$.message'),'session-transcript-'))) "
+            "WHERE event_id='sent-event'"
         )
     with Queue(queue_db) as queue:
         (intent,) = queue.unresolved()

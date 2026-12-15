@@ -6,9 +6,7 @@ from ai_sub_switch.probe import Probe, probe_detect, probe_retry, probe_switch
 SCHEMA = """
 CREATE TABLE workspaces(local_id, state, workspace_path, hosting_server_url);
 CREATE TABLE sessions(id, workspace_id, agent_type, status, is_hidden, closed_at,
-    model, claude_effort_level);
-CREATE TABLE session_messages(session_id, turn_id, role, cancelled_at, sent_at,
-    created_at, content);
+    model, claude_effort_level, codex_thinking_level, title);
 CREATE TABLE session_events(session_id, event_id, event_type, content,
     received_at, reverted_at, session_index);
 """
@@ -109,3 +107,14 @@ def test_codex_needs_retry_a_signed_binary_drafts_and_a_known_model(tmp_path):
     assert not probe_codex(ok, None, **args).ok
     drafts.write_text("{")
     assert "drafts" in probe_codex(ok, "gpt-6.2-sol", **args).reason
+
+
+def test_detect_reports_changed_user_messages(tmp_path):
+    path = database(tmp_path)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO session_events(event_type, content) VALUES('userMessage', '{\"turnId\": 1}')"
+        )
+    assert probe_detect(path) == Probe(
+        False, "Conductor's user messages changed format"
+    )

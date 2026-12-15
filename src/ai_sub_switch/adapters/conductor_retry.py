@@ -98,7 +98,8 @@ class ConductorRetryAdapter:
         return tuple(
             replace(turn, host_instance=self.instance_id)
             for session in self.observer.sessions()
-            if (turn := self.observer.blocked(session, floor, active)) is not None
+            if (turn := self.observer.blocked(session, floor, {"claude": active}))
+            is not None
         )
 
     def binding(self, account):
@@ -137,7 +138,9 @@ class ConductorRetryAdapter:
         return self.observer.busy() if scope_id == self.backend.scope else False
 
     def revalidate(self, turn):
-        current = self.observer.blocked(turn.session_id, BEGINNING, turn.account_id)
+        current = self.observer.blocked(
+            turn.session_id, BEGINNING, {turn.source.provider: turn.account_id}
+        )
         if current is None or (
             current.workspace_id,
             current.turn_id,
@@ -160,7 +163,9 @@ class ConductorRetryAdapter:
 
     def _source(self, intent):
         key = intent.key
-        turn = self.observer.blocked(key.session_id, BEGINNING, None)
+        turn = self.observer.blocked(
+            key.session_id, BEGINNING, {"claude": None, "codex": None}
+        )
         if turn is None or (turn.workspace_id, turn.turn_id) != (
             key.workspace_id,
             key.turn_id,

@@ -1,5 +1,6 @@
 from dataclasses import replace
 
+from conductor_db import add_chat, add_user_turn, make_db
 from test_capability_selection import (
     ALTERNATE,
     CLAUDE,
@@ -314,26 +315,9 @@ def test_conductor_chat_settles_only_on_a_newer_turn_or_when_it_goes_away(
     from ai_sub_switch.adapters.conductor_retry import ConductorRetryAdapter
     from ai_sub_switch.queue import recovery_key
 
-    path = tmp_path / "conductor.db"
-    with sqlite3.connect(path) as db:
-        db.executescript(
-            """
-            CREATE TABLE workspaces (local_id, state);
-            CREATE TABLE sessions (id, workspace_id, status, is_hidden);
-            CREATE TABLE session_messages (
-                session_id, role, turn_id, sent_at, created_at
-            );
-            """
-        )
-        db.execute("INSERT INTO workspaces VALUES (?, 'ready')", (TURN.workspace_id,))
-        db.execute(
-            "INSERT INTO sessions VALUES (?, ?, 'working', 0)",
-            (TURN.session_id, TURN.workspace_id),
-        )
-        db.execute(
-            "INSERT INTO session_messages VALUES (?, 'user', ?, '2026-01-01T00:00', '')",
-            (TURN.session_id, TURN.turn_id),
-        )
+    path = make_db(tmp_path / "conductor.db", workspace=TURN.workspace_id)
+    add_chat(path, TURN.session_id, status="working", workspace=TURN.workspace_id)
+    add_user_turn(path, TURN.session_id, TURN.turn_id)
     adapter = ConductorRetryAdapter(TURN.host_instance, path, None, None, None, PROBES)
     key = recovery_key(TURN)
 
@@ -343,17 +327,14 @@ def test_conductor_chat_settles_only_on_a_newer_turn_or_when_it_goes_away(
 
     # Still working on the held turn, or only an unsent draft: not settled.
     assert adapter.settled(key) is False
-    update(
-        "INSERT INTO session_messages VALUES (?, 'user', 'draft', NULL, '2026-01-02')",
-        TURN.session_id,
-    )
+    add_user_turn(path, TURN.session_id, "draft", state="queued")
     assert adapter.settled(key) is False
-    update(
-        "INSERT INTO session_messages VALUES (?, 'user', 'newer', '2026-01-02T00:00', '')",
-        TURN.session_id,
-    )
+    add_user_turn(path, TURN.session_id, "newer")
     assert adapter.settled(key) is True
-    update("DELETE FROM session_messages WHERE turn_id != ?", TURN.turn_id)
+    update(
+        "DELETE FROM session_events WHERE json_extract(content,'$.turnId') != ?",
+        TURN.turn_id,
+    )
     update("UPDATE workspaces SET state='archived'")
     assert adapter.settled(key) is True
     update("UPDATE workspaces SET state='ready'")

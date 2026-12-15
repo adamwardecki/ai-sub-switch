@@ -50,6 +50,28 @@ def quota_failure(events):
     return rejection if terminal else None
 
 
+EFFORT_COLUMN = {"claude": "claude_effort_level", "codex": "codex_thinking_level"}
+
+
+def _user_turns(db, session_id, *, sent_only):
+    """User turns live in session_events since Conductor 0.103.0."""
+    sent = "AND json_extract(content,'$.state')='sent'" if sent_only else ""
+    row = db.execute(
+        f"""
+        SELECT json_extract(content,'$.turnId') turn_id,
+               json_extract(content,'$.state') state
+        FROM session_events WHERE session_id=? AND event_type='userMessage'
+        AND reverted_at IS NULL AND json_valid(content) {sent}
+        ORDER BY session_index DESC LIMIT 1
+        """,
+        (session_id,),
+    ).fetchone()
+    if row is None or row["state"] != "sent":
+        return None
+    turn = row["turn_id"]
+    return turn if isinstance(turn, str) and turn else None
+
+
 class Conductor:
     def __init__(self, path):
         self.path = path.resolve()
@@ -69,7 +91,8 @@ class Conductor:
                 WHERE s.id=? AND s.workspace_id=? AND s.agent_type='codex'
                     AND s.status='idle' AND COALESCE(s.is_hidden,0)=0 AND s.closed_at IS NULL
                     AND w.state='ready' AND COALESCE(w.hosting_server_url,'') IN ('','/')
-                    AND NOT EXISTS (SELECT 1 FROM session_messages m WHERE m.session_id=s.id)
+                    AND NOT EXISTS (SELECT 1 FROM session_events e
+                                    WHERE e.session_id=s.id AND e.event_type='userMessage')
                 """,
                 (session, workspace),
             ).fetchone()
@@ -87,7 +110,7 @@ class Conductor:
             """).fetchone()
             )
 
-    def blocked(self, session_id, since, account_id):
+    def blocked(self, session_id, since, accounts):
         with self._connect() as db:
             row = db.execute(
                 """
@@ -98,26 +121,14 @@ class Conductor:
             ).fetchone()
             if (
                 not row
-                or row["agent_type"] != "claude"
+                or row["agent_type"] not in accounts
                 or row["status"] not in {"idle", "error"}
                 or row["workspace_state"] != "ready"
                 or row["is_hidden"]
             ):
                 return None
-            message = db.execute(
-                """
-                SELECT turn_id,cancelled_at,sent_at FROM session_messages
-                WHERE role='user' AND session_id=?
-                ORDER BY COALESCE(sent_at,created_at) DESC,rowid DESC LIMIT 1
-            """,
-                (session_id,),
-            ).fetchone()
-            if (
-                not message
-                or not message["sent_at"]
-                or message["cancelled_at"]
-                or not message["turn_id"]
-            ):
+            turn_id = _user_turns(db, session_id, sent_only=False)
+            if turn_id is None:
                 return None
             events = db.execute(
                 """
@@ -130,7 +141,7 @@ class Conductor:
         selected = []
         for item in reversed(events):
             body = json.loads(item["content"])
-            if body.get("turnId") == message["turn_id"] and isinstance(
+            if body.get("turnId") == turn_id and isinstance(
                 body.get("rawPayload"), dict
             ):
                 selected.append((item, body["rawPayload"]))
@@ -153,9 +164,9 @@ class Conductor:
         return BlockedTurn(
             row["workspace_id"],
             session_id,
-            message["turn_id"],
+            turn_id,
             item["event_id"],
-            account_id,
+            accounts[row["agent_type"]],
             ModelChoice("claude", row["model"], row["claude_effort_level"]),
             observed,
             reset,
@@ -174,15 +185,7 @@ class Conductor:
             ).fetchone()
             if not row or row["is_hidden"] or row["workspace_state"] != "ready":
                 return None
-            message = db.execute(
-                """
-                SELECT turn_id FROM session_messages
-                WHERE role='user' AND session_id=? AND sent_at IS NOT NULL
-                ORDER BY sent_at DESC,rowid DESC LIMIT 1
-            """,
-                (session_id,),
-            ).fetchone()
-        return row["workspace_id"], message["turn_id"] if message else None
+            return row["workspace_id"], _user_turns(db, session_id, sent_only=True)
 
     def sessions(self):
         with self._connect() as db:
@@ -247,50 +250,57 @@ class Conductor:
         destination = intent.destination_session
         if (
             intent.candidate.action != "continue_new_chat"
-            or model.provider != "codex"
+            or model.provider not in EFFORT_COLUMN
             or not destination
             or destination == key.session_id
             or not re.fullmatch(r"[a-f0-9]{32}", intent.id)
         ):
             return None
         prompt = continuation_prompt(intent.id)
+        effort = EFFORT_COLUMN[model.provider]
         with self._connect() as db:
             sent = db.execute(
-                """
-                SELECT e.event_id, m.content FROM sessions d
-                JOIN workspaces w ON w.local_id=d.workspace_id
-                JOIN session_messages m ON m.session_id=d.id
-                JOIN session_events e ON e.session_id=d.id AND e.event_type='userMessage'
-                    AND e.reverted_at IS NULL AND json_valid(e.content)
-                    AND json_extract(e.content,'$.state')='sent'
-                    AND json_extract(e.content,'$.turnId')=m.turn_id
-                    AND json_extract(e.content,'$.message')=m.content
+                f"""
+                WITH sent AS MATERIALIZED (
+                    SELECT event_id, session_id,
+                           CASE WHEN json_valid(content)
+                                THEN json_extract(content,'$.turnId') END turn,
+                           CASE WHEN json_valid(content)
+                                THEN json_extract(content,'$.state') END state,
+                           CASE WHEN json_valid(content)
+                                THEN json_extract(content,'$.message') END message
+                    FROM session_events
+                    WHERE event_type='userMessage' AND reverted_at IS NULL
+                )
+                SELECT e.event_id, e.message, e.turn
+                FROM sessions d JOIN workspaces w ON w.local_id=d.workspace_id
+                JOIN sent e ON e.session_id=d.id
                 WHERE d.id=? AND d.workspace_id=? AND w.state='ready'
-                    AND d.agent_type='codex' AND d.model=?
-                    AND d.codex_thinking_level IS ? AND COALESCE(d.is_hidden,0)=0
-                    AND m.role='user' AND m.sent_at IS NOT NULL AND m.cancelled_at IS NULL
-                    AND m.model=? AND m.turn_id<>? AND instr(m.content,?)>0
+                    AND d.agent_type=? AND d.model=? AND d.{effort} IS ?
+                    AND COALESCE(d.is_hidden,0)=0
+                    AND e.state='sent' AND e.turn<>?
+                    AND instr(e.message,?)>0
                     AND EXISTS (
-                        SELECT 1 FROM sessions s JOIN session_messages original ON original.session_id=s.id
-                        WHERE s.id=? AND s.workspace_id=d.workspace_id AND s.agent_type='claude'
-                            AND original.role='user' AND original.turn_id=?
-                            AND original.sent_at IS NOT NULL AND original.cancelled_at IS NULL
+                        SELECT 1 FROM sessions s JOIN sent o ON o.session_id=s.id
+                        WHERE s.id=? AND s.workspace_id=d.workspace_id
+                            AND s.agent_type<>d.agent_type
+                            AND o.turn=? AND o.state='sent'
                     )
                 LIMIT 2
                 """,
                 (
                     destination,
                     key.workspace_id,
+                    model.provider,
                     model.model,
                     model.effort,
-                    model.model,
                     key.turn_id,
                     prompt,
                     key.session_id,
                     key.turn_id,
                 ),
             ).fetchall()
-        if len(sent) != 1 or not sent[0]["event_id"]:
+        if len(sent) != 1 or not sent[0]["event_id"] or not sent[0]["turn"]:
             return None
         transcript = f"session-transcript-{key.session_id}.md"
         # Conductor inserts a native attachment mention ahead of the user text.
@@ -298,7 +308,7 @@ class Conductor:
         mention = r"@⟦[^⟦⟧\r\n]+⟧\(\.context%2Fattachments%2F[A-Za-z0-9_-]+%2F"
         if not re.fullmatch(
             mention + re.escape(transcript) + r"\)[ \r\n]+" + re.escape(prompt),
-            sent[0]["content"],
+            sent[0]["message"] or "",
         ):
             return None
         return Receipt(
@@ -309,4 +319,5 @@ class Conductor:
             transcript,
             model,
             sent[0]["event_id"],
+            destination_turn=sent[0]["turn"],
         )

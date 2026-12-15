@@ -22,17 +22,10 @@ COLUMNS = {
         "closed_at",
         "model",
         "claude_effort_level",
+        "codex_thinking_level",
+        "title",
     },
     "workspaces": {"local_id", "state", "workspace_path", "hosting_server_url"},
-    "session_messages": {
-        "session_id",
-        "turn_id",
-        "role",
-        "cancelled_at",
-        "sent_at",
-        "created_at",
-        "content",
-    },
     "session_events": {
         "session_id",
         "event_id",
@@ -77,6 +70,10 @@ def probe_detect(database: Path) -> Probe:
                 "SELECT content FROM session_events WHERE event_type='agent' "
                 "AND reverted_at IS NULL ORDER BY rowid DESC LIMIT 50"
             ).fetchall()
+            users = db.execute(
+                "SELECT content FROM session_events WHERE event_type='userMessage' "
+                "AND reverted_at IS NULL ORDER BY rowid DESC LIMIT 50"
+            ).fetchall()
     except sqlite3.Error:
         return Probe(False, "Conductor's chat database could not be read")
     for (content,) in rows:
@@ -90,6 +87,18 @@ def probe_detect(database: Path) -> Probe:
             and isinstance(body.get("rawPayload"), dict)
         ):
             return Probe(False, "Conductor's chat events changed format")
+    for (content,) in users:
+        try:
+            body = json.loads(content)
+        except (TypeError, ValueError):
+            body = None
+        if not (
+            isinstance(body, dict)
+            and isinstance(body.get("turnId"), str)
+            and isinstance(body.get("state"), str)
+            and isinstance(body.get("message"), str)
+        ):
+            return Probe(False, "Conductor's user messages changed format")
     return Probe(True)
 
 
