@@ -45,8 +45,12 @@ def conductor_busy(observer: Conductor) -> bool | None:
 
 
 def configured_codex(config):
-    if not config.handoff:
-        return None
+    """The Codex backend the monitor recovers with; None while handoff is off."""
+    return codex_backend(config) if config.handoff else None
+
+
+def codex_backend(config):
+    """The single configured Codex subscription, or None when not set up."""
     if not codex_account_ready(config):
         return None
     accounts = [

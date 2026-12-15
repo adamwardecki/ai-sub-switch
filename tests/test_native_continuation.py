@@ -139,6 +139,9 @@ backend_ref = "fixture@example.invalid"
         config, adapters=(replace(config.adapters[0], codex_profile=None),)
     )
     assert app_monitor.configured_codex(without_profile) is None
+    # Quota reading needs the Codex backend whether or not handoff is on.
+    assert app_monitor.codex_backend(replace(config, handoff=False)) is not None
+    assert app_monitor.codex_backend(without_profile) is None
 
 
 def test_codex_probe_refuses_unsigned_executable_before_launch(tmp_path):

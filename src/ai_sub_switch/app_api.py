@@ -7,11 +7,10 @@ import subprocess
 from pathlib import Path
 from typing import BinaryIO
 
-from .adapters.conductor_codex import verify_managed_executable
-from .adapters.managed import managed_binary, managed_version
+from .adapters.managed import managed_version
+from .app_monitor import codex_backend
 from .app_supervisor import RuntimeSupervisor, has_uncertain
 from .backends.claude import Cswap, DefaultClaudeBackend
-from .backends.codex import BoundCodexBackend
 from .catalog import load_catalog
 from .config import ConfigError, load_config
 from .coordinator import switch_account
@@ -62,27 +61,6 @@ def _claude_backend() -> DefaultClaudeBackend:
     return DefaultClaudeBackend(
         Cswap(paths.claude_argv, bundled=paths.bundled), Path(paths.claude_argv[0])
     )
-
-
-def _codex_backend(config):
-    """The single configured Codex subscription, or None when not set up."""
-    accounts = [a for a in config.accounts if a.enabled and a.provider == "codex"]
-    profiles = {
-        adapter.codex_profile
-        for adapter in config.adapters
-        if adapter.enabled and adapter.codex_profile is not None
-    }
-    if len(accounts) != 1 or accounts[0].organization_id or len(profiles) != 1:
-        return None
-    try:
-        return BoundCodexBackend(
-            managed_binary("codex"),
-            profiles.pop(),
-            accounts[0],
-            validate_executable=verify_managed_executable,
-        )
-    except (OSError, ValueError):
-        return None
 
 
 def _dispatch(
@@ -173,7 +151,7 @@ def _dispatch(
         loaded = load_config(config)
         accounts = tuple(a for a in loaded.accounts if a.provider == "claude")
         readings = _claude_backend().usage_many(accounts) if accounts else {}
-        codex = _codex_backend(loaded)
+        codex = codex_backend(loaded)
         if codex is not None:
             try:
                 readings[codex.account.id] = codex.usage(codex.account, codex.binding())
