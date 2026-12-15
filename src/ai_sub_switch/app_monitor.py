@@ -21,6 +21,7 @@ from .coordinator import tick_hosts
 from .native_helper import NativeDesktop
 from .operations import OperationGate
 from .probe import (
+    HANDOFF_OFF,
     Probe,
     ProbeSet,
     probe_detect,
@@ -126,6 +127,14 @@ def static_checks(config, backend) -> dict[str, Probe]:
     claude = tuple(a for a in config.accounts if a.provider == "claude" and a.enabled)
     switch = probe_switch(claude, backend.switcher._local_identity())
     retry = probe_retry(detect, helper=(True, True))
+    if not config.handoff:
+        return {
+            "detect": detect,
+            "switch": switch,
+            "retry": retry,
+            "handoff_codex": HANDOFF_OFF,
+            "handoff_claude": HANDOFF_OFF,
+        }
     return {
         "detect": detect,
         "switch": switch,
@@ -155,7 +164,7 @@ def live_checks(
                 live["detect"], lambda: None, helper=(running, trusted)
             )
     for name, side in (("handoff_codex", "Codex"), ("handoff_claude", "Claude")):
-        if not live["retry"].ok:
+        if not live["retry"].ok and live.get(name) != HANDOFF_OFF:
             live[name] = Probe(False, f"Handoff to {side} needs Retry in Conductor")
         live.setdefault(name, Probe(False, f"Handoff to {side} is not set up"))
     return live, running, trusted

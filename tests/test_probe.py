@@ -229,3 +229,17 @@ def test_real_doctor_probes_name_both_handoffs_with_or_without_config(tmp_path):
     probes = cli.doctor_probes(config)
     assert {"handoff_codex", "handoff_claude"} <= set(probes)
     assert not probes["handoff_claude"].ok
+
+
+def test_doctor_says_handoff_is_off_when_it_is_off(tmp_path):
+    from ai_sub_switch import cli
+    from ai_sub_switch.domain import Config
+    from ai_sub_switch.probe import Probe
+
+    off = Probe(False, "Handoff is off")
+    probes = cli.doctor_probes(Config((), (), (), tmp_path / "x.db", handoff=False))
+    assert probes["handoff_codex"] == off and probes["handoff_claude"] == off
+    on = cli.doctor_probes(Config((), (), (), tmp_path / "x.db", handoff=True))
+    assert off not in (on["handoff_codex"], on["handoff_claude"])
+    missing = cli.doctor_probes(None)
+    assert off not in (missing["handoff_codex"], missing["handoff_claude"])

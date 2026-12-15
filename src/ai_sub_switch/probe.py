@@ -57,6 +57,9 @@ class Probe:
     reason: str = ""
 
 
+HANDOFF_OFF = Probe(False, "Handoff is off")
+
+
 def probe_detect(database: Path) -> Probe:
     if not database.is_file():
         return Probe(False, "Conductor's chat database was not found")

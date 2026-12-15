@@ -14,6 +14,7 @@ from .adapters.managed import DATA
 from .backends.claude import Cswap
 from .config import ConfigError, load_config
 from .probe import (
+    HANDOFF_OFF,
     probe_detect,
     probe_handoff_claude,
     probe_handoff_codex,
@@ -104,6 +105,13 @@ def doctor_probes(config) -> dict:
     detect = probe_detect(database)
     # The helper runs inside the app, so doctor checks only what it can see.
     retry = probe_retry(detect, helper=(True, True))
+    if config is not None and not config.handoff:
+        return {
+            "detect": detect,
+            "retry": retry,
+            "handoff_codex": HANDOFF_OFF,
+            "handoff_claude": HANDOFF_OFF,
+        }
     return {
         "detect": detect,
         "retry": retry,
