@@ -155,6 +155,14 @@ def test_failed_switch_leaves_active_alone(env, capsys):
     assert recorded(env[1]) == before
 
 
+def test_unverifiable_login_says_sign_in(env, capsys):
+    env[2].fail = True
+    assert run(env, "switch", "home") == 3
+    err = capsys.readouterr().err
+    assert "sign in to Claude Code" in err
+    assert "cannot be verified" not in err
+
+
 def test_accounts_list_marks_active(env, capsys):
     with Queue(env[1]) as queue:
         queue.record_active_login("home", datetime.now(UTC))

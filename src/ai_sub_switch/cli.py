@@ -229,6 +229,27 @@ def switch(config: Path, state: Path, name: str) -> int:
             file=sys.stderr,
         )
         return 3
+    except RuntimeError as exc:
+        if "confirm" in str(exc):
+            print(
+                f"Claude didn't confirm the switch to {account.label}. "
+                "Check which account is signed in, then try again.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"Can't switch to {account.label}: sign in to Claude Code with "
+                "that account first, or check that its saved login still works.",
+                file=sys.stderr,
+            )
+        return 3
+    except ValueError:
+        print(
+            f"Can't switch to {account.label}: it is disabled or its saved "
+            "login belongs to a different account.",
+            file=sys.stderr,
+        )
+        return 3
     print(
         f"Claude login switched to {account.label}."
         if swapped
