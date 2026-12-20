@@ -81,11 +81,15 @@ def recorded(state):
 
 
 def test_switch_by_id_records_active(env, capsys):
+    with Queue(env[1]) as queue:
+        queue.record_active_login("work", datetime(2020, 1, 1, tzinfo=UTC))
+    old_since = recorded(env[1])[1]
     assert run(env, "switch", "home") == 0
     assert capsys.readouterr().out.strip() == "Claude login switched to Personal."
     assert env[2].activated == ["home"]
     active, since = recorded(env[1])
-    assert active == "home" and since
+    assert active == "home"
+    assert since != old_since
 
 
 def test_switch_by_alias_ignores_case(env, capsys):
@@ -193,9 +197,25 @@ def _activate(env, account):
 
 
 def test_app_activate_records_active_on_success(env):
+    with Queue(env[1]) as queue:
+        queue.record_active_login("work", datetime(2020, 1, 1, tzinfo=UTC))
+    old_since = recorded(env[1])[1]
     reply = _activate(env, "home")
     assert reply["data"] == {"activated": "home"}
-    assert recorded(env[1])[0] == "home"
+    active, since = recorded(env[1])
+    assert active == "home"
+    assert since != old_since
+
+
+def test_switch_backend_unavailable_says_so(env, capsys, monkeypatch):
+    def unavailable():
+        raise RuntimeError("Account backend is unavailable")
+
+    monkeypatch.setattr(cli, "claude_backend", unavailable)
+    assert run(env, "switch", "home") == 3
+    err = capsys.readouterr().err
+    assert "backend isn't available" in err
+    assert "sign in" not in err
 
 
 def test_app_activate_failure_leaves_active_alone(env):

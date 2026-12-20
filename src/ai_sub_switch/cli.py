@@ -221,7 +221,16 @@ def switch(config: Path, state: Path, name: str) -> int:
         print(f"{account.label} is disabled and can't be switched.", file=sys.stderr)
         return 2
     try:
-        swapped = switch_and_record(account, claude_backend(), state)
+        backend = claude_backend()
+    except RuntimeError:
+        print(
+            "Can't switch: the Claude account backend isn't available. "
+            "Check that Claude Code is installed, then try again.",
+            file=sys.stderr,
+        )
+        return 3
+    try:
+        swapped = switch_and_record(account, backend, state)
     except BusyError:
         print(
             "Can't switch now: the recovery monitor or another switch holds the "
