@@ -2,8 +2,10 @@ import sqlite3
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
+from pathlib import Path
 
+from .app_supervisor import has_uncertain
 from .contracts import (
     Binding,
     HostAdapter,
@@ -19,15 +21,17 @@ from .rules import eligible_candidates, select_recovery
 
 def _activate_bound(
     account: Account, binding: Binding, backend: ProviderBackend
-) -> None:
+) -> bool:
+    """Swap the login; return False when the account was already active."""
     active = backend.active(binding.scope_id)
     if active == account.id:
-        return
+        return False
     if active is None or not backend.can_activate(account):
         raise RuntimeError("Provider login cannot be verified or activated")
     backend.activate(account, binding)
     if backend.active(binding.scope_id) != account.id:
         raise RuntimeError("Provider did not confirm the selected account")
+    return True
 
 
 def switch_account(
@@ -35,7 +39,7 @@ def switch_account(
     binding: Binding,
     providers: Mapping[str, ProviderBackend],
     gate: OperationGate,
-) -> None:
+) -> bool:
     if not account.enabled or (binding.provider, binding.account_id) != (
         account.provider,
         account.id,
@@ -47,7 +51,22 @@ def switch_account(
     with gate.acquire("account activation"):
         if gate.has_uncertain is not None and gate.has_uncertain():
             raise BusyError("Recovery has an uncertain submission")
-        _activate_bound(account, binding, backend)
+        return _activate_bound(account, binding, backend)
+
+
+def switch_and_record(account: Account, backend, state: Path) -> bool:
+    """Switch the Claude login under the shared gate and record it as active.
+
+    Returns False when the account was already the live login. A failed switch
+    raises before anything is recorded.
+    """
+    gate = OperationGate(state.parent / "live.lock", lambda: has_uncertain(state))
+    swapped = switch_account(
+        account, backend.binding(account), {"claude": backend}, gate
+    )
+    with Queue(state) as queue:
+        queue.record_active_login(account.id, datetime.now(UTC))
+    return swapped
 
 
 def tick_hosts(

@@ -47,9 +47,17 @@ Finish or pause other Claude work before changing the shared login during enroll
 Setup asks once whether to enable automatic recovery at login. Use `setup --yes`
 to enable it explicitly without a prompt, or `setup --no-start` to import accounts
 only. Run setup again after adding accounts to restart the service with the updated
-configuration. `aisub accounts list` shows enrolled subscriptions.
+configuration.
 Accounts with the same email in different organizations remain separate; setup
 records their organization identities alongside the email.
+
+`aisub accounts list` shows each configured subscription with its id, alias,
+provider and whether it is enabled. A `*` and `(active)` mark the active Claude
+account. Switch the shared Claude login with `aisub switch ACCOUNT`, where `ACCOUNT`
+is an account id or an alias (aliases match without regard to case; an id wins over
+an alias). It exits 2 for an unknown, ambiguous, Codex or disabled account, and 3
+when the recovery monitor or another switch holds the login. In the menu bar, click
+a Claude account's row to switch; rename aliases in Settings.
 
 ### Signed native helper
 

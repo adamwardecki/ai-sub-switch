@@ -363,6 +363,30 @@ struct SwitcherApp: App {
     }
 }
 
+/// Makes a whole row a one-click switch target. Non-switchable rows get no hint and no tap.
+private struct SwitchRow: ViewModifier {
+    let enabled: Bool
+    let label: String
+    let busy: Bool
+    let action: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            // Buttons inside the row (Repair) take their own taps first.
+            content
+                .contentShape(Rectangle())
+                .onTapGesture { if !busy { action() } }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Switch to \(label)")
+                .accessibilityAddTraits(.isButton)
+                .help("Switch to \(label)")
+        } else {
+            content
+        }
+    }
+}
+
 private struct SwitcherMenu: View {
     @Environment(\.openWindow) private var openWindow
     @State private var snapshot: Snapshot?
@@ -371,9 +395,12 @@ private struct SwitcherMenu: View {
     @State private var quota: QuotaSnapshot?
     @State private var checkingQuota = false
     @State private var quotaFailed = false
-    @State private var renaming: Snapshot.Account?
-    @State private var newAlias = ""
+    @State private var switchingId: String?
     @State private var repairing: RepairPrompt?
+
+    private struct Activation: Decodable, Sendable {
+        let activated: String
+    }
 
     private struct RepairPrompt {
         let account: Snapshot.Account
@@ -448,7 +475,6 @@ private struct SwitcherMenu: View {
                 }
                 if !snapshot.accounts.isEmpty {
                     subscriptionTable(snapshot.accounts)
-                    if let renaming { aliasEditor(renaming) }
                     if let repairing { repairEditor(repairing) }
                 }
                 if quotaFailed {
@@ -481,22 +507,6 @@ private struct SwitcherMenu: View {
             // The menu bar popover is an NSPanel; refresh each time it opens.
             guard note.object is NSPanel else { return }
             Task { await refresh(); await checkQuota() }
-        }
-    }
-
-    private func aliasEditor(_ account: Snapshot.Account) -> some View {
-        let alias = newAlias.trimmingCharacters(in: .whitespacesAndNewlines)
-        return HStack {
-            TextField("Alias", text: $newAlias)
-                .accessibilityLabel("New alias for \(account.label)")
-                .onSubmit {
-                    if !alias.isEmpty && alias.count <= 100 {
-                        Task { await rename(account, to: alias) }
-                    }
-                }
-            Button("Cancel") { renaming = nil }
-            Button("Save") { Task { await rename(account, to: alias) } }
-                .disabled(alias.isEmpty || alias.count > 100)
         }
     }
 
@@ -539,9 +549,13 @@ private struct SwitcherMenu: View {
         LazyVStack(spacing: 0) {
             ForEach(accounts) { account in
                 let reading = quota?.accounts.first { $0.id == account.id }
+                let switchable = account.provider == "claude" && account.enabled && !account.active
                 HStack(spacing: 0) {
                     ZStack {
-                        if account.active {
+                        if switchingId == account.id {
+                            ProgressView().controlSize(.mini)
+                                .accessibilityLabel("Switching")
+                        } else if account.active {
                             Circle().fill(.green).frame(width: 8, height: 8)
                                 .accessibilityLabel("Active")
                         } else {
@@ -550,20 +564,11 @@ private struct SwitcherMenu: View {
                         }
                     }
                     .frame(width: statusColumnWidth, height: subscriptionRowHeight, alignment: .center)
-                    Button {
-                        renaming = account
-                        newAlias = account.label
-                    } label: {
-                        Text(account.label)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .padding(.trailing, 10)
-                            .frame(width: aliasColumnWidth, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Rename alias for \(account.label)")
-                    .help("Click to rename alias")
+                    Text(account.label)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.trailing, 10)
+                        .frame(width: aliasColumnWidth, alignment: .leading)
                     subscriptionDivider(height: 24)
                     HStack(spacing: 10) {
                         if reading != nil || account.provider == "claude" {
@@ -587,6 +592,13 @@ private struct SwitcherMenu: View {
                 .background(alignment: .bottom) {
                     if account.id != accounts.last?.id { Divider() }
                 }
+                .modifier(SwitchRow(
+                    enabled: switchable,
+                    label: account.label,
+                    busy: switchingId != nil || loading
+                ) {
+                    Task { await switchTo(account) }
+                })
             }
         }
     }
@@ -645,7 +657,6 @@ private struct SwitcherMenu: View {
 
     @MainActor
     private func reviewRepair(_ account: Snapshot.Account) async {
-        renaming = nil
         do {
             let login = try await Task.detached {
                 try Snapshot.requestPayload(.enrollmentPreview) as LoginPreview
@@ -718,17 +729,31 @@ private struct SwitcherMenu: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// One click switches the shared Claude login. Rows ignore clicks while a switch runs.
     @MainActor
-    private func rename(_ account: Snapshot.Account, to alias: String) async {
-        let args: [String: Snapshot.Argument] = ["account_id": .text(account.id), "label": .text(alias)]
+    private func switchTo(_ account: Snapshot.Account) async {
+        guard switchingId == nil, !loading else { return }
+        switchingId = account.id
+        defer { switchingId = nil }
+        repairing = nil
+        let args: [String: Snapshot.Argument] = ["account_id": .text(account.id), "acknowledged": .flag(true)]
         do {
-            snapshot = try await Task.detached {
-                try Snapshot.requestPayload(.renameAccount, args: args) as Snapshot
+            _ = try await Task.detached {
+                try Snapshot.requestPayload(.activate, args: args) as Activation
             }.value
-            renaming = nil
             errorMessage = nil
+        } catch let error as Snapshot.EngineError {
+            errorMessage = error.detail
+            return
         } catch {
-            errorMessage = "Couldn’t rename the subscription. Try again."
+            errorMessage = "Couldn’t reach the local engine. Try again."
+            return
+        }
+        // The engine records the new active account; read it back so the dot moves now.
+        do {
+            snapshot = try await Task.detached { try Snapshot.request(.status) }.value
+        } catch {
+            errorMessage = "Switched, but couldn’t read local status. Try refreshing."
         }
     }
 
@@ -858,26 +883,86 @@ private struct AccountSettings: View {
     @State private var selected: Snapshot.Account?
     @State private var confirmActivation = false
     @State private var loginStatus = SMAppService.mainApp.status
+    @State private var renamingId: String?
+    @State private var renameText = ""
+    @State private var renameError: String?
+
+    /// The engine's rule: 1–100 printable characters, already trimmed.
+    private static func validAlias(_ alias: String) -> Bool {
+        (1...100).contains(alias.unicodeScalars.count)
+            && alias.unicodeScalars.allSatisfy { scalar in
+                // Same as Python's str.isprintable: no other/separator characters except a plain space.
+                if scalar == " " { return true }
+                switch scalar.properties.generalCategory {
+                case .control, .format, .surrogate, .privateUse, .unassigned,
+                     .lineSeparator, .paragraphSeparator, .spaceSeparator:
+                    return false
+                default:
+                    return true
+                }
+            }
+    }
+
+    @MainActor
+    private func rename(_ account: Snapshot.Account, to alias: String) async {
+        guard !operationRunning else { return }
+        operationRunning = true
+        defer { operationRunning = false }
+        let args: [String: Snapshot.Argument] = ["account_id": .text(account.id), "label": .text(alias)]
+        do {
+            state = try await Task.detached {
+                try Snapshot.requestPayload(.renameAccount, args: args) as Snapshot
+            }.value
+            renamingId = nil
+            renameError = nil
+        } catch {
+            renameError = "Couldn’t rename the subscription. Try again."
+        }
+    }
 
     var body: some View {
         Form {
             Section("Claude accounts") {
                 if let state {
                     ForEach(state.accounts) { account in
-                        HStack {
-                            Text(account.label)
-                            Spacer()
-                            if account.provider == "claude" && account.enabled {
-                                if account.active {
-                                    Text("Active").foregroundStyle(.secondary)
-                                } else {
-                                    Button("Switch…") {
-                                        selected = account
-                                        confirmActivation = true
+                        if renamingId == account.id {
+                            let alias = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let valid = Self.validAlias(alias)
+                            HStack {
+                                TextField("Alias", text: $renameText)
+                                    .accessibilityLabel("New alias for \(account.label)")
+                                    .onSubmit { if valid { Task { await rename(account, to: alias) } } }
+                                    .onExitCommand { renamingId = nil }
+                                Button("Cancel") { renamingId = nil }
+                                    .keyboardShortcut(.cancelAction)
+                                Button("Save") { Task { await rename(account, to: alias) } }
+                                    .disabled(!valid || operationRunning)
+                            }
+                        } else {
+                            HStack {
+                                Text(account.label)
+                                Button("Rename") {
+                                    renameText = account.label
+                                    renameError = nil
+                                    renamingId = account.id
+                                }
+                                .accessibilityLabel("Rename \(account.label)")
+                                Spacer()
+                                if account.provider == "claude" && account.enabled {
+                                    if account.active {
+                                        Text("Active").foregroundStyle(.secondary)
+                                    } else {
+                                        Button("Switch…") {
+                                            selected = account
+                                            confirmActivation = true
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                    if let renameError {
+                        Text(renameError).foregroundStyle(.secondary)
                     }
                 }
                 Button("Review Current Claude Login") {
