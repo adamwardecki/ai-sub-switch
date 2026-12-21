@@ -11,8 +11,10 @@ from uuid import UUID
 
 from .adapters.conductor import conductor_version
 from .adapters.managed import DATA
-from .backends.claude import Cswap
+from .backends.claude import Cswap, DefaultClaudeBackend
 from .config import ConfigError, load_config
+from .coordinator import switch_and_record
+from .operations import BusyError
 from .probe import (
     HANDOFF_OFF,
     probe_detect,
@@ -40,7 +42,11 @@ def parser() -> argparse.ArgumentParser:
     recheck.add_argument("--session", type=UUID, required=True)
     actions.add_parser("doctor", help="Report Conductor, configuration and monitor")
     accounts = actions.add_parser("accounts", help="Enrolled Claude subscriptions")
-    accounts.add_subparsers(dest="action", required=True).add_parser("list")
+    accounts.add_subparsers(dest="action", required=True).add_parser(
+        "list", help="List configured subscriptions"
+    )
+    switch = actions.add_parser("switch", help="Switch the active Claude subscription")
+    switch.add_argument("account", help="Account id or alias (case-insensitive)")
     return root
 
 
@@ -154,16 +160,111 @@ def doctor(config: Path, state: Path) -> None:
     print_accessibility(monitor)
 
 
-def list_accounts() -> None:
+def claude_backend() -> DefaultClaudeBackend:
     paths = runtime_paths()
     if not paths.claude_argv:
         raise RuntimeError("Account backend is unavailable")
-    accounts = Cswap(paths.claude_argv, bundled=paths.bundled).enrolled()
-    for account in accounts:
-        enabled = "enabled" if account.enabled else "disabled"
-        print(f"{account.label}  {account.backend_ref}  {enabled}")
+    return DefaultClaudeBackend(
+        Cswap(paths.claude_argv, bundled=paths.bundled), Path(paths.claude_argv[0])
+    )
+
+
+def active_account(state: Path) -> str | None:
+    if not state.exists():
+        return None
+    with Queue(state) as queue:
+        return queue.get("active")
+
+
+def list_accounts(config: Path, state: Path) -> None:
+    accounts = load_config(config).accounts
     if not accounts:
         print("No subscriptions enrolled. Add one in the app.")
+        return
+    active = active_account(state)
+    for account in accounts:
+        enabled = "enabled" if account.enabled else "disabled"
+        is_active = account.provider == "claude" and account.id == active
+        print(
+            f"{'*' if is_active else ' '} {account.id}  {account.label}  "
+            f"{account.provider}  {enabled}" + ("  (active)" if is_active else "")
+        )
+
+
+def resolve_account(config: Path, name: str):
+    accounts = load_config(config).accounts
+    for account in accounts:
+        if account.id == name:
+            return account
+    matches = [a for a in accounts if a.label.casefold() == name.casefold()]
+    if not matches:
+        raise LookupError(f'No subscription named "{name}". Run aisub accounts list.')
+    if len(matches) > 1:
+        ids = ", ".join(a.id for a in matches)
+        raise LookupError(f'More than one subscription is named "{name}": {ids}.')
+    return matches[0]
+
+
+def switch(config: Path, state: Path, name: str) -> int:
+    try:
+        account = resolve_account(config, name)
+    except LookupError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if account.provider != "claude":
+        print(
+            f"{account.label} is a Codex subscription and can't be switched.",
+            file=sys.stderr,
+        )
+        return 2
+    if not account.enabled:
+        print(f"{account.label} is disabled and can't be switched.", file=sys.stderr)
+        return 2
+    try:
+        backend = claude_backend()
+    except RuntimeError:
+        print(
+            "Can't switch: the Claude account backend isn't available. "
+            "Check that Claude Code is installed, then try again.",
+            file=sys.stderr,
+        )
+        return 3
+    try:
+        swapped = switch_and_record(account, backend, state)
+    except BusyError:
+        print(
+            "Can't switch now: the recovery monitor or another switch holds the "
+            "login, or a recovery submission is uncertain.",
+            file=sys.stderr,
+        )
+        return 3
+    except RuntimeError as exc:
+        if "confirm" in str(exc):
+            print(
+                f"Claude didn't confirm the switch to {account.label}. "
+                "Check which account is signed in, then try again.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"Can't switch to {account.label}: sign in to Claude Code with "
+                "that account first, or check that its saved login still works.",
+                file=sys.stderr,
+            )
+        return 3
+    except ValueError:
+        print(
+            f"Can't switch to {account.label}: it is disabled or its saved "
+            "login belongs to a different account.",
+            file=sys.stderr,
+        )
+        return 3
+    print(
+        f"Claude login switched to {account.label}."
+        if swapped
+        else f"{account.label} is already active."
+    )
+    return 0
 
 
 def main(argv=None) -> int:
@@ -187,8 +288,10 @@ def main(argv=None) -> int:
             print("Recheck queued. The monitor revalidates the chat first.")
         elif args.command == "doctor":
             doctor(args.config, args.state)
+        elif args.command == "switch":
+            return switch(args.config, args.state, args.account)
         else:
-            list_accounts()
+            list_accounts(args.config, args.state)
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return 2

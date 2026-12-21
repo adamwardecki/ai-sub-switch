@@ -13,7 +13,7 @@ from .app_supervisor import RuntimeSupervisor, has_uncertain
 from .backends.claude import SAVED_LOGIN_STALE, Cswap, DefaultClaudeBackend
 from .catalog import load_catalog
 from .config import ConfigError, load_config
-from .coordinator import switch_account
+from .coordinator import switch_and_record
 from .enrollment import (
     EnrollmentUncertain,
     IdentityChanged,
@@ -129,8 +129,7 @@ def _dispatch(
             )
             if account is None:
                 raise ValueError("Unknown account")
-            backend = _claude_backend()
-            switch_account(account, backend.binding(account), {"claude": backend}, gate)
+            switch_and_record(account, _claude_backend(), state)
             return {"activated": account.id}
         else:
             confirm_enrollment(
