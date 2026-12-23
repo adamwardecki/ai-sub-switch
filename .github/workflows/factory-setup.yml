@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   setup:
-    uses: adamwardecki/agent-factory/.github/workflows/setup.yml@0a934c0a400b27df0577510704216cd5804f3f7e
+    uses: adamwardecki/agent-factory/.github/workflows/setup.yml@536f297323b85b14fa07cc36de4c01a7ff2d1bd0
     with:
       interface: 1
       nonce: ${{ inputs.nonce }}
@@ -28,4 +28,4 @@ jobs:
       control_issue: ${{ vars.FACTORY_CONTROL_ISSUE }}
     secrets:
       FACTORY_SIGNING_KEY: ${{ secrets.FACTORY_SIGNING_KEY }}
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_AI_TOKEN: ${{ secrets.FACTORY_AI_TOKEN }}
