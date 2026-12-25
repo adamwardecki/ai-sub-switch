@@ -1,16 +1,14 @@
 {
-  "version": 1,
-  "roles": {
-    "queue": [
-      "adamwardecki"
-    ]
-  },
-  "toolchain": {
-    "python": "3.12"
-  },
-  "commands": {
-    "install": "python -m venv .tools && .tools/bin/pip install -q uv==0.11.7 && .tools/bin/uv sync --locked",
-    "test": ".tools/bin/uv run --locked pytest -q",
-    "lint": ".tools/bin/uv run --locked ruff check src tests"
+  "version": 2,
+  "roles": { "queue": ["adamwardecki"] },
+  "environment": {
+    "runner": "macos",
+    "runtimes": { "python": "3.12" },
+    "setup": ["scripts/factory-setup.sh"],
+    "commands": {
+      "typecheck": "swift build --disable-sandbox --package-path native/helper",
+      "lint": ".tools/bin/uv run --locked ruff check src tests",
+      "test": ".tools/bin/uv run --locked pytest -q && swift test --disable-sandbox --package-path native/helper"
+    }
   }
 }
