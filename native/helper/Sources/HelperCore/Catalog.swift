@@ -103,8 +103,10 @@ public struct HarnessCatalog {
     /// The effort is always the model's catalog default: the helper does not
     /// change effort in Conductor's UI, it only verifies it afterwards.
     public func target(model: String, effort: String) throws -> HarnessTarget {
-        guard let entry = models[model], entry.effort == effort
-        else { throw HelperError.refused("Model is not in Conductor's picker") }
+        guard let entry = models[model]
+        else { throw HelperError.refused("\(model) is not in Conductor's picker") }
+        guard entry.effort == effort
+        else { throw HelperError.refused("\(model) has no \(effort) default in Conductor's picker") }
         return HarnessTarget(
             harness: harness, model: model, effort: effort, searchText: entry.label,
             pickerLabel: "\(entry.label) \(harnessLabel)",
