@@ -22,7 +22,7 @@ def test_unknown_or_gated_models_are_refused():
     catalog = load_catalog("codex", catalog=FIXTURE)
     with pytest.raises(CatalogError):
         catalog.model("gpt-6-astra")
-    with pytest.raises(CatalogError):
+    with pytest.raises(CatalogError, match="missing is not in Conductor's picker"):
         catalog.model("missing")
 
 

@@ -64,8 +64,12 @@ final class ContinuationTests: XCTestCase {
         XCTAssertEqual(try catalog.target(model: "gpt-5.5", effort: "medium").composerLabel,
                        "Change agent (GPT-5.5 · Medium)")
         XCTAssertThrowsError(try catalog.target(model: "gpt-6-astra", effort: "high"))
-        XCTAssertThrowsError(try catalog.target(model: "missing", effort: "high"))
-        XCTAssertThrowsError(try catalog.target(model: "gpt-6.2-sol", effort: "low"))
+        XCTAssertThrowsError(try catalog.target(model: "missing", effort: "high")) {
+            XCTAssertEqual(String(describing: $0), "missing is not in Conductor's picker")
+        }
+        XCTAssertThrowsError(try catalog.target(model: "gpt-6.2-sol", effort: "low")) {
+            XCTAssertEqual(String(describing: $0), "gpt-6.2-sol has no low default in Conductor's picker")
+        }
         XCTAssertThrowsError(try HarnessCatalog(data: Data("{".utf8), harness: "codex", version: nil))
         XCTAssertThrowsError(try HarnessCatalog(data: Data(#"{"catalog": 7}"#.utf8), harness: "codex", version: nil))
         XCTAssertThrowsError(try HarnessCatalog(data: Data(contentsOf: fixture), harness: "gemini", version: nil))
